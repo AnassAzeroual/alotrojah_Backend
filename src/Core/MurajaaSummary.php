@@ -60,7 +60,7 @@ final class MurajaaSummary
              JOIN `scoring_modules` m ON m.id = sc.module_id
              JOIN `sessions` ses ON ses.id = sc.session_id
              WHERE sc.student_id = :sid AND sc.season_id = :season AND sc.term_id = :term
-               AND m.id = (SELECT MIN(id) FROM `scoring_modules` WHERE code = 'murajaa')
+               AND m.code = 'murajaa'
                AND ses.status <> 'cancelled'",
             ['sid' => $studentId, 'season' => $seasonId, 'term' => $termId],
         );

@@ -106,6 +106,9 @@ final class GroupController extends BaseController
         $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $me = $request->getUser();
         $role = $me['role'] ?? 'teacher';
+        if ($role !== 'admin' && $role !== 'board' && ($me['center_id'] ?? null) === null) {
+            return $this->forbidden('Select a center first.');
+        }
 
         $centerId = null;
         if ($role !== 'admin' && $role !== 'board') {
@@ -425,6 +428,13 @@ final class GroupController extends BaseController
         $group = Database::fetchOne("SELECT * FROM `groups` WHERE id = :id", ['id' => $id]);
         if (!$group) {
             return $this->fail('Group not found.', 404);
+        }
+        if (! $this->canManageCenterRecord(
+            $request,
+            $group['center_id'] !== null ? (int) $group['center_id'] : null,
+            ['supervisor'],
+        )) {
+            return $this->forbidden('You cannot edit this group.');
         }
 
         $input = $request->all();

@@ -39,7 +39,7 @@ final class Router
 
         // Convert {param} to regex named captures or wildcards
         $paramNames = [];
-        $regex = preg_replace_callback('/\{([a-zA-Z0-9_]+)\}/', function ($matches) use (&$paramNames) {
+        $regex = preg_replace_callback('/\{([a-zA-Z0-9_-]+)\}/', function ($matches) use (&$paramNames) {
             $paramNames[] = $matches[1];
             return '([^/]+)';
         }, $fullPattern);
@@ -84,7 +84,10 @@ final class Router
     public function apiResource(string $name, string $controllerClass, array $options = []): void
     {
         $only = $options['only'] ?? ['index', 'store', 'show', 'update', 'destroy'];
-        $singular = $options['param'] ?? rtrim($name, 's');
+        // "weekly-goals" must become "weeklyGoal", not "weekly-goal": route
+        // parameter names are PHP-style camelCase and controllers read them.
+        $base = str_ends_with($name, 's') ? substr($name, 0, -1) : $name;
+        $singular = $options['param'] ?? lcfirst(str_replace(' ', '', ucwords(str_replace('-', ' ', $base))));
 
         if (in_array('index', $only, true)) {
             $this->get($name, [$controllerClass, 'index']);

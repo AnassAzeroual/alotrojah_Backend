@@ -265,13 +265,24 @@ final class ScoreController extends BaseController
         }
 
         $me = $request->getUser();
+        $scoreWhere = 'sc.session_id = :sid';
+        $scoreParams = ['sid' => $session];
         if (($me['role'] ?? '') === 'student') {
-            $myGroup = Database::fetchValue('SELECT group_id FROM `students` WHERE user_id = :uid LIMIT 1', [
-                'uid' => (int) $me['id'],
-            ]);
-            if ($myGroup === null || (int) $myGroup !== (int) $sessionRow['group_id']) {
+            $myStudent = Database::fetchOne(
+                'SELECT id, group_id FROM `students` WHERE user_id = :uid LIMIT 1',
+                ['uid' => (int) $me['id']],
+            );
+            if (
+                $myStudent === null
+                || $myStudent['group_id'] === null
+                || (int) $myStudent['group_id'] !== (int) $sessionRow['group_id']
+            ) {
                 return $this->forbidden('You cannot access this session.');
             }
+            // Pupils may see the session's marks only for themselves, not every
+            // classmate in the group.
+            $scoreWhere .= ' AND sc.student_id = :my_sid';
+            $scoreParams['my_sid'] = (int) $myStudent['id'];
         } elseif (!$this->isSameCenter($request, (int) $sessionRow['group_center_id'])) {
             return $this->forbidden('You cannot access this session.');
         }
@@ -281,9 +292,9 @@ final class ScoreController extends BaseController
                    m.code AS module_code, m.name_ar AS module_name, m.max_points
             FROM `session_scores` sc
             JOIN `scoring_modules` m ON m.id = sc.module_id
-            WHERE sc.session_id = :sid
+            WHERE {$scoreWhere}
             ORDER BY sc.student_id ASC, m.sort_order ASC
-        ", ['sid' => $session]);
+        ", $scoreParams);
 
         $grouped = [];
         foreach ($rows as $r) {

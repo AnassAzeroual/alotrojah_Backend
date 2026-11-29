@@ -260,6 +260,14 @@ final class ExamController extends BaseController
         }
 
         $input = $request->all();
+        if (
+            array_key_exists('exam_type', $input)
+            && !in_array($input['exam_type'], ['hizb_completion', 'term_batch', 'final_season', 'weekly'], true)
+        ) {
+            return $this->fail('The selected exam type is invalid.', 422, [
+                'exam_type' => ['The selected exam type is invalid.'],
+            ]);
+        }
         $type = $input['exam_type'] ?? $exam['exam_type'];
         $update = [];
 
@@ -292,7 +300,9 @@ final class ExamController extends BaseController
             }
         }
 
-        foreach (['exam_type', 'exam_date', 'examiner_id', 'overall_avg', 'examiner_report'] as $f) {
+        // overall_avg is derived from question scores; never accept it from the
+        // client or a teacher could forge final averages.
+        foreach (['exam_type', 'exam_date', 'examiner_id', 'examiner_report'] as $f) {
             if (array_key_exists($f, $input)) {
                 $update[$f] = $input[$f];
             }

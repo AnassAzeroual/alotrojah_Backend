@@ -35,10 +35,28 @@ class DashboardController extends BaseController
             return $this->ok(null);
         }
 
-        $seasonRow = $db->query(
-            'SELECT id FROM academic_seasons WHERE is_current = 1 ORDER BY id DESC LIMIT 1'
-        )->fetch();
-        $seasonId = $seasonRow ? (int) $seasonRow['id'] : (int) $db->query('SELECT MAX(id) FROM academic_seasons')->fetchColumn();
+        $studentCenterId = $student['center_id'] !== null ? (int) $student['center_id'] : null;
+        if ($studentCenterId !== null) {
+            $seasonRow = $db->query(
+                'SELECT id FROM academic_seasons WHERE is_current = 1 AND (center_id = :cid OR center_id IS NULL)
+                 ORDER BY center_id IS NULL ASC, id DESC LIMIT 1',
+                ['cid' => $studentCenterId],
+            )->fetch();
+            $seasonId = $seasonRow
+                ? (int) $seasonRow['id']
+                : (int) $db->query(
+                    'SELECT id FROM academic_seasons WHERE center_id = :cid OR center_id IS NULL
+                     ORDER BY center_id IS NULL ASC, id DESC LIMIT 1',
+                    ['cid' => $studentCenterId],
+                )->fetchColumn();
+        } else {
+            $seasonRow = $db->query(
+                'SELECT id FROM academic_seasons WHERE is_current = 1 AND center_id IS NULL ORDER BY id DESC LIMIT 1'
+            )->fetch();
+            $seasonId = $seasonRow
+                ? (int) $seasonRow['id']
+                : (int) $db->query('SELECT MAX(id) FROM academic_seasons WHERE center_id IS NULL')->fetchColumn();
+        }
 
         $studentResource = [
             'id' => (int) $student['id'],
@@ -138,12 +156,15 @@ class DashboardController extends BaseController
     public function overview(Request $request): Response
     {
         $user = $request->user();
-        if ($user === null || ! in_array($user['role'], ['admin', 'supervisor', 'teacher'], true)) {
+        if ($user === null || ! in_array($user['role'], ['admin', 'board', 'supervisor', 'teacher'], true)) {
             return $this->forbidden('Staff access only.');
         }
 
         $db = Database::getInstance();
         $role = (string) $user['role'];
+        if ($role === 'supervisor' && ($user['center_id'] ?? null) === null) {
+            return $this->forbidden('Select a center first.');
+        }
         $seasonId = (int) $request->query('season_id', 0);
         $centerId = $role === 'supervisor'
             ? ($user['center_id'] !== null ? (int) $user['center_id'] : null)

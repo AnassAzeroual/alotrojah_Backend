@@ -118,6 +118,11 @@ final class UserController extends BaseController
         if ($centerId !== null && !Database::fetchValue('SELECT 1 FROM `centers` WHERE id = :id', ['id' => $centerId])) {
             return $this->fail('The selected center is invalid.', 422);
         }
+        if (in_array($role, ['supervisor', 'teacher'], true) && $centerId === null) {
+            return $this->fail('A center is required for this role.', 422, [
+                'center_id' => ['A center is required.'],
+            ]);
+        }
 
         $teacherType = null;
         if ($role === 'teacher') {
@@ -257,6 +262,15 @@ final class UserController extends BaseController
         }
         if (isset($input['teacher_type']) && ($input['role'] ?? $user['role']) === 'teacher') {
             $updateData['teacher_type'] = $input['teacher_type'];
+        }
+        $effectiveRole = (string) ($updateData['role'] ?? $user['role']);
+        $effectiveCenter = array_key_exists('center_id', $updateData)
+            ? $updateData['center_id']
+            : $user['center_id'];
+        if (in_array($effectiveRole, ['supervisor', 'teacher'], true) && $effectiveCenter === null) {
+            return $this->fail('A center is required for this role.', 422, [
+                'center_id' => ['A center is required.'],
+            ]);
         }
         if (isset($input['is_active'])) {
             $updateData['is_active'] = (int) filter_var($input['is_active'], FILTER_VALIDATE_BOOLEAN);

@@ -32,7 +32,7 @@ final class RateLimiterMiddleware
         $email = strtolower(trim((string) $request->input('email', '')));
         $idAllowed = true;
         if ($email !== '') {
-            $idKey = 'rl_id_' . $ip . '_' . $path . '_' . hash('sha256', $email);
+            $idKey = 'rl_id_' . $path . '_' . hash('sha256', $email);
             $idAllowed = Security::checkRateLimit($idKey, $this->maxAttempts, $this->decaySeconds);
         }
 
