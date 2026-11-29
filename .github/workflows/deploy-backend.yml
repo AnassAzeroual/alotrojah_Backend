@@ -102,17 +102,38 @@ jobs:
           FTP_PASS: ${{ secrets.FTP_PASSWORD }}
         run: |
           set -euo pipefail
-          printf 'machine %s login %s password %s\nmachine %s login %s password %s\n' \
-            "$FTP_HOST" "$FTP_USER" "$FTP_PASS" \
-            "$FTP_TLS_HOST" "$FTP_USER" "$FTP_PASS" > ~/.netrc
+          printf 'machine %s login %s password %s\n' "$FTP_HOST" "$FTP_USER" "$FTP_PASS" > ~/.netrc
           chmod 600 ~/.netrc
+
+          # The FTP account root is keyed to FTP_HOST, but the host's cert is
+          # issued for its server name. Verify the chain AND the certificate's
+          # hostname against the expected server name on the real FTP endpoint,
+          # then let lftp connect to FTP_HOST with hostname matching disabled.
+          if ! cert_check=$(printf '' | openssl s_client \
+            -connect "${FTP_HOST}:21" \
+            -starttls ftp \
+            -servername "$FTP_HOST" \
+            -verify_hostname "$FTP_TLS_HOST" \
+            -verify_return_error \
+            -brief 2>&1); then
+            echo "$cert_check" >&2
+            echo "FTPS certificate verification failed for $FTP_TLS_HOST" >&2
+            exit 1
+          fi
+          printf '%s\n' "$cert_check" | grep -q 'Verification: OK' || {
+            echo "$cert_check" >&2
+            echo "FTPS certificate did not verify" >&2
+            exit 1
+          }
+
           lftp -e "
             set ftp:ssl-force true;
             set ssl:verify-certificate yes;
+            set ssl:check-hostname no;
             set net:max-retries 5;
             set net:timeout 30;
             set net:reconnect-interval-base 5;
-            open $FTP_TLS_HOST;
+            open $FTP_HOST;
             mkdir -f api;
             mkdir -f api/public;
             put deploy_script/backend.zip -o api/backend.zip;
@@ -182,10 +203,14 @@ jobs:
             exit 1
           fi
           if [ "$HTTP" != "200" ]; then
+            echo "::error title=Deploy trigger::HTTP ${HTTP} - download the deploy-log artifact" >&2
             echo "Deploy trigger returned HTTP ${HTTP}." >&2
             exit 1
           fi
-          grep -q '"ok":true' deploy.log
+          if ! grep -q '"ok":true' deploy.log; then
+            echo "::error title=Deploy response::ok=false at HTTP ${HTTP} - download the deploy-log artifact" >&2
+            exit 1
+          fi
 
       - name: Keep deploy log
         if: always()
