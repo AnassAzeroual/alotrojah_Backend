@@ -193,11 +193,16 @@ jobs:
             -H 'sec-ch-ua-platform: "Windows"' \
             -H "X-Deploy-Token: ${DEPLOY_TOKEN}" \
             "${SEED_ARGS[@]}" \
-            "$URL")
+            "$URL") || {
+            rc=$?
+            echo "::error title=Deploy curl::curl exited ${rc} - download the deploy-log artifact" >&2
+            exit 1
+          }
           echo "deploy HTTP ${HTTP}"
           head -c 1200 deploy.log; echo
 
           if grep -qi 'Please wait while your request is being verified\|imunify-bot-check' deploy.log; then
+            echo "::error title=Deploy challenge::Imunify360/Cloudflare intercepted the deploy request - whitelist GitHub runner egress or set DEPLOY_URL to an allowlisted trigger" >&2
             echo 'Imunify360/Cloudflare bot verification intercepted the deploy request.' >&2
             echo 'Whitelist the deploy path (or GitHub runner egress) at the origin/WAF, or set DEPLOY_URL to an allowlisted trigger.' >&2
             exit 1
