@@ -1,5 +1,8 @@
 name: Deploy Backend v2
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -99,7 +102,7 @@ jobs:
           chmod 600 ~/.netrc
           lftp -e "
             set ftp:ssl-force true;
-            set ssl:verify-certificate no;
+            set ssl:verify-certificate yes;
             set net:max-retries 5;
             set net:timeout 30;
             set net:reconnect-interval-base 5;
