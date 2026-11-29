@@ -187,6 +187,14 @@ final class StudentController extends BaseController
             return $this->fail('Student not found.', 404);
         }
 
+        if (!$this->canAccessStudent(
+            $request,
+            $student['user_id'] !== null ? (int) $student['user_id'] : null,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this student.');
+        }
+
         $centerId = $student['center_id'] !== null ? (int) $student['center_id'] : null;
         $season = null;
         if ($centerId) {
@@ -378,9 +386,12 @@ final class StudentController extends BaseController
                 return $this->fail('Email is already registered.', 422, ['email' => ['The email has already been taken.']]);
             }
         } elseif ($userId !== null) {
-            $linked = Database::fetchOne("SELECT id, center_id FROM `users` WHERE id = :id", ['id' => $userId]);
+            $linked = Database::fetchOne("SELECT id, role, center_id FROM `users` WHERE id = :id", ['id' => $userId]);
             if (!$linked) {
                 return $this->fail('User account not found.', 404);
+            }
+            if ($linked['role'] !== 'student') {
+                return $this->fail('Pupil account must have the student role.', 422);
             }
             if (!empty($centerId) && $linked['center_id'] !== null && (int) $linked['center_id'] !== $centerId) {
                 return $this->fail('Pupil account belongs to another center.', 422);
@@ -388,14 +399,26 @@ final class StudentController extends BaseController
         }
 
         $groupId = $request->input('group_id') ? (int) $request->input('group_id') : null;
-        if ($groupId && !empty($centerId)) {
+        if ($groupId) {
             $grp = Database::fetchOne("SELECT id, center_id FROM `groups` WHERE id = :id", ['id' => $groupId]);
-            if ($grp && (int) $grp['center_id'] !== $centerId) {
+            if (!$grp) {
+                return $this->fail('Group not found.', 422);
+            }
+            if (empty($centerId) || (int) $grp['center_id'] !== (int) $centerId) {
                 return $this->fail('Group belongs to another center.', 422);
             }
         }
 
         $levelId = $request->input('level_id') ? (int) $request->input('level_id') : null;
+        if ($levelId !== null) {
+            $lvl = Database::fetchOne("SELECT id, center_id FROM `levels` WHERE id = :id", ['id' => $levelId]);
+            if (!$lvl) {
+                return $this->fail('Level not found.', 422);
+            }
+            if (!empty($centerId) && $lvl['center_id'] !== null && (int) $lvl['center_id'] !== (int) $centerId) {
+                return $this->fail('Level belongs to another center.', 422);
+            }
+        }
 
         $newStudentId = Database::transaction(function () use ($request, $centerId, $groupId, $levelId, $userId, $newAccount) {
             if ($newAccount !== null) {
@@ -475,6 +498,14 @@ final class StudentController extends BaseController
             return $this->fail('Student not found.', 404);
         }
 
+        if (!$this->canAccessStudent(
+            $request,
+            $student['user_id'] !== null ? (int) $student['user_id'] : null,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this student.');
+        }
+
         return $this->ok($this->formatStudent($student));
     }
 
@@ -488,6 +519,14 @@ final class StudentController extends BaseController
             return $this->fail('Student not found.', 404);
         }
 
+        if (!$this->canManageCenterRecord(
+            $request,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+            ['supervisor', 'teacher'],
+        )) {
+            return $this->forbidden('You cannot edit this student.');
+        }
+
         $input = $request->all();
         $fields = [
             'full_name', 'group_id', 'level_id', 'user_id', 'birth_date',
@@ -499,6 +538,38 @@ final class StudentController extends BaseController
         foreach ($fields as $f) {
             if (array_key_exists($f, $input)) {
                 $update[$f] = $input[$f];
+            }
+        }
+
+        $studentCenter = $student['center_id'] !== null ? (int) $student['center_id'] : null;
+
+        if (array_key_exists('group_id', $update) && $update['group_id'] !== null) {
+            $grp = Database::fetchOne('SELECT id, center_id FROM `groups` WHERE id = :id', ['id' => (int) $update['group_id']]);
+            if (!$grp) {
+                return $this->fail('Group not found.', 422);
+            }
+            if ($studentCenter !== null && (int) $grp['center_id'] !== $studentCenter) {
+                return $this->fail('Group belongs to another center.', 422);
+            }
+        }
+
+        if (array_key_exists('user_id', $update) && $update['user_id'] !== null) {
+            $linked = Database::fetchOne('SELECT id, role, center_id FROM `users` WHERE id = :id', ['id' => (int) $update['user_id']]);
+            if (!$linked || $linked['role'] !== 'student') {
+                return $this->fail('Pupil account must have the student role.', 422);
+            }
+            if ($studentCenter !== null && $linked['center_id'] !== null && (int) $linked['center_id'] !== $studentCenter) {
+                return $this->fail('Pupil account belongs to another center.', 422);
+            }
+        }
+
+        if (array_key_exists('level_id', $update) && $update['level_id'] !== null) {
+            $lvl = Database::fetchOne('SELECT id, center_id FROM `levels` WHERE id = :id', ['id' => (int) $update['level_id']]);
+            if (!$lvl) {
+                return $this->fail('Level not found.', 422);
+            }
+            if ($studentCenter !== null && $lvl['center_id'] !== null && (int) $lvl['center_id'] !== $studentCenter) {
+                return $this->fail('Level belongs to another center.', 422);
             }
         }
 
@@ -529,6 +600,14 @@ final class StudentController extends BaseController
         $student = Database::fetchOne("SELECT * FROM `students` WHERE id = :id", ['id' => $id]);
         if (!$student) {
             return $this->fail('Student not found.', 404);
+        }
+
+        if (!$this->canManageCenterRecord(
+            $request,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+            ['supervisor'],
+        )) {
+            return $this->forbidden('You cannot access this student.');
         }
 
         // Students are soft-deactivated via status

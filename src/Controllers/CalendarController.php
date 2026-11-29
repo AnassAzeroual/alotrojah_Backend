@@ -66,6 +66,14 @@ final class CalendarController extends BaseController
     public function terms(Request $request, array $params): Response
     {
         $seasonId = (int) ($params['season'] ?? $params['id'] ?? 0);
+        $season = Database::fetchOne('SELECT id, center_id FROM `academic_seasons` WHERE id = :id', ['id' => $seasonId]);
+        if (!$season) {
+            return $this->fail('Season not found.', 404);
+        }
+        if (!$this->isGlobalScope($request) && $season['center_id'] !== null && (int) $season['center_id'] !== (int) $request->centerId()) {
+            return $this->forbidden('Season belongs to another center.');
+        }
+
         $terms = Database::fetchAll("
             SELECT t.*,
                    (SELECT COUNT(*) FROM `weeks` w WHERE w.term_id = t.id) AS weeks_count
@@ -81,14 +89,17 @@ final class CalendarController extends BaseController
     {
         $termId = (int) ($params['term'] ?? $params['id'] ?? 0);
         $term = Database::fetchOne("
-            SELECT t.*,
+            SELECT t.*, s.center_id AS season_center_id,
                    (SELECT COUNT(*) FROM `weeks` w WHERE w.term_id = t.id) AS weeks_count
-            FROM `terms` t
+            FROM `terms` t JOIN `academic_seasons` s ON s.id = t.season_id
             WHERE t.id = :id
         ", ['id' => $termId]);
 
         if (!$term) {
             return $this->fail('Term not found.', 404);
+        }
+        if (!$this->isGlobalScope($request) && $term['season_center_id'] !== null && (int) $term['season_center_id'] !== (int) $request->centerId()) {
+            return $this->forbidden('Term belongs to another center.');
         }
 
         $weeks = Database::fetchAll("
@@ -99,14 +110,22 @@ final class CalendarController extends BaseController
         ", ['tid' => $termId]);
 
         $formattedWeeks = [];
+        $scopeSessions = !$this->isGlobalScope($request);
+        $scopeCenter = (int) $request->centerId();
         foreach ($weeks as $w) {
+            $sessionWhere = 'WHERE s.week_id = :wid';
+            $sessionParams = ['wid' => $w['id']];
+            if ($scopeSessions) {
+                $sessionWhere .= ' AND (s.group_id IS NULL OR g.center_id = :scope_cid)';
+                $sessionParams['scope_cid'] = $scopeCenter;
+            }
             $sessions = Database::fetchAll("
                 SELECT s.*, g.name AS group_name
                 FROM `sessions` s
                 LEFT JOIN `groups` g ON g.id = s.group_id
-                WHERE s.week_id = :wid
+                {$sessionWhere}
                 ORDER BY s.session_number_global ASC
-            ", ['wid' => $w['id']]);
+            ", $sessionParams);
 
             $fw = $this->formatWeek($w);
             $fw['sessions'] = array_map([$this, 'formatSession'], $sessions);
@@ -121,6 +140,7 @@ final class CalendarController extends BaseController
 
     public function updateTerm(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor']);
         $termId = (int) ($params['term'] ?? $params['id'] ?? 0);
         $term = Database::fetchOne("SELECT t.*, s.center_id FROM `terms` t JOIN `academic_seasons` s ON s.id = t.season_id WHERE t.id = :id", ['id' => $termId]);
         if (!$term) {
@@ -156,6 +176,11 @@ final class CalendarController extends BaseController
     {
         $conditions = [];
         $params = [];
+
+        if (!$this->isGlobalScope($request)) {
+            $conditions[] = "w.season_id IN (SELECT id FROM `academic_seasons` WHERE center_id IS NULL OR center_id = :scope_cid)";
+            $params['scope_cid'] = (int) $request->centerId();
+        }
 
         if ($request->query('term_id')) {
             $conditions[] = "w.term_id = :tid";
@@ -210,6 +235,7 @@ final class CalendarController extends BaseController
 
     public function updateWeek(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor']);
         $weekId = (int) ($params['week'] ?? $params['id'] ?? 0);
         $week = Database::fetchOne("SELECT w.*, s.center_id FROM `weeks` w JOIN `academic_seasons` s ON s.id = w.season_id WHERE w.id = :id", ['id' => $weekId]);
         if (!$week) {
@@ -248,6 +274,16 @@ final class CalendarController extends BaseController
     {
         $conditions = [];
         $params = [];
+
+        $me = $request->getUser();
+        $role = $me['role'] ?? '';
+        if ($role === 'student') {
+            $conditions[] = "ses.group_id IN (SELECT group_id FROM `students` WHERE user_id = :scope_uid AND group_id IS NOT NULL)";
+            $params['scope_uid'] = (int) $me['id'];
+        } elseif (!$this->isGlobalScope($request)) {
+            $conditions[] = "(ses.group_id IS NULL OR g.center_id = :scope_cid)";
+            $params['scope_cid'] = (int) $me['center_id'];
+        }
 
         foreach (['season_id', 'term_id', 'week_id', 'session_type', 'status'] as $f) {
             if ($request->query($f) !== null && $request->query($f) !== '') {
@@ -303,6 +339,7 @@ final class CalendarController extends BaseController
 
     public function updateSession(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor']);
         $sessionId = (int) ($params['session'] ?? $params['id'] ?? 0);
         $session = Database::fetchOne("
             SELECT ses.*, s.center_id

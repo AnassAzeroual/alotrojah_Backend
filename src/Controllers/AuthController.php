@@ -46,6 +46,8 @@ final class AuthController extends BaseController
             'role' => $user['role'],
             'center_id' => $user['center_id'] !== null ? (int) $user['center_id'] : null,
             'teacher_type' => $user['teacher_type'],
+            // Absolute session start, preserved across refreshes.
+            'auth_time' => time(),
         ];
 
         $token = JWT::encode($payload, $ttlMinutes);
@@ -71,8 +73,8 @@ final class AuthController extends BaseController
         $v = Validator::make($request->all(), [
             'full_name' => 'required|string',
             'email' => 'required|email',
-            'password' => 'required|string|min:6',
-            'role' => 'required|in:supervisor,teacher,student,board',
+            'password' => 'required|string|min:8',
+            'role' => 'required|in:teacher,student',
             'phone' => 'nullable|string',
             'teacher_type' => 'nullable|in:hifz,murajaa,both',
             'birth_date' => 'nullable|date',
@@ -151,6 +153,14 @@ final class AuthController extends BaseController
         }
 
         $oldToken = $request->getBearerToken();
+        $oldPayload = $oldToken !== null ? JWT::decode($oldToken) : null;
+        $authTime = isset($oldPayload['auth_time']) ? (int) $oldPayload['auth_time'] : time();
+        $sessionTtl = (int) Config::get('jwt_refresh_ttl', 20160) * 60;
+
+        if (time() - $authTime > $sessionTtl) {
+            return $this->fail('Session expired. Please log in again.', 401, ['code' => 'SESSION_EXPIRED']);
+        }
+
         if ($oldToken) {
             JWT::blacklist($oldToken);
         }
@@ -161,6 +171,7 @@ final class AuthController extends BaseController
             'role' => $user['role'],
             'center_id' => $user['center_id'] !== null ? (int) $user['center_id'] : null,
             'teacher_type' => $user['teacher_type'],
+            'auth_time' => $authTime,
         ];
 
         $token = JWT::encode($payload, $ttlMinutes);

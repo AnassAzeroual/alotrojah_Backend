@@ -22,6 +22,7 @@ final class Response
     public static function json(mixed $data, int $status = 200, array $headers = []): self
     {
         $headers['Content-Type'] = 'application/json; charset=utf-8';
+        $headers['Cache-Control'] ??= 'no-store';
         return new self($data, $status, $headers);
     }
 
@@ -109,9 +110,18 @@ final class Response
             http_response_code($this->statusCode);
 
             // Security headers
+            header_remove('X-Powered-By');
             header('X-Content-Type-Options: nosniff');
             header('X-Frame-Options: DENY');
-            header('X-XSS-Protection: 1; mode=block');
+            header('Referrer-Policy: no-referrer');
+            header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+            header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'");
+
+            $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+                || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+            if ($https) {
+                header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+            }
 
             foreach ($this->headers as $key => $value) {
                 header("{$key}: {$value}");

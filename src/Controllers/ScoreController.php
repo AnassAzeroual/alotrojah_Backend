@@ -100,12 +100,19 @@ final class ScoreController extends BaseController
         }
 
         $sessionId = (int) $request->input('session_id');
-        $session = Database::fetchOne("SELECT * FROM `sessions` WHERE id = :id", ['id' => $sessionId]);
+        $session = Database::fetchOne("
+            SELECT s.*, g.center_id AS group_center_id
+            FROM `sessions` s JOIN `groups` g ON g.id = s.group_id
+            WHERE s.id = :id
+        ", ['id' => $sessionId]);
         if (!$session) {
             return $this->fail('Session not found.', 404);
         }
         if (($session['status'] ?? '') === 'cancelled') {
             return $this->fail('Cancelled sessions cannot be edited.', 422);
+        }
+        if (!$this->canEnterMarksForGroup($request, (int) $session['group_id'], (int) $session['group_center_id'])) {
+            return $this->fail('You cannot enter marks for this group.', 403);
         }
 
         $rows = (array) $request->input('records');
@@ -248,6 +255,27 @@ final class ScoreController extends BaseController
     public function bySession(Request $request, array $params): Response
     {
         $session = (int) ($params['session'] ?? $params['id'] ?? 0);
+        $sessionRow = Database::fetchOne("
+            SELECT s.id, s.group_id, g.center_id AS group_center_id
+            FROM `sessions` s JOIN `groups` g ON g.id = s.group_id
+            WHERE s.id = :id
+        ", ['id' => $session]);
+        if (!$sessionRow) {
+            return $this->fail('Session not found.', 404);
+        }
+
+        $me = $request->getUser();
+        if (($me['role'] ?? '') === 'student') {
+            $myGroup = Database::fetchValue('SELECT group_id FROM `students` WHERE user_id = :uid LIMIT 1', [
+                'uid' => (int) $me['id'],
+            ]);
+            if ($myGroup === null || (int) $myGroup !== (int) $sessionRow['group_id']) {
+                return $this->forbidden('You cannot access this session.');
+            }
+        } elseif (!$this->isSameCenter($request, (int) $sessionRow['group_center_id'])) {
+            return $this->forbidden('You cannot access this session.');
+        }
+
         $rows = Database::fetchAll("
             SELECT sc.*,
                    m.code AS module_code, m.name_ar AS module_name, m.max_points
@@ -288,9 +316,19 @@ final class ScoreController extends BaseController
         $studentId = (int) ($params['student'] ?? 0);
         $weekId = (int) ($params['week'] ?? 0);
 
-        $student = Database::fetchOne("SELECT id, full_name, memorization_mode FROM `students` WHERE id = :id", ['id' => $studentId]);
+        $student = Database::fetchOne(
+            'SELECT id, full_name, memorization_mode, user_id, center_id FROM `students` WHERE id = :id',
+            ['id' => $studentId],
+        );
         if (!$student) {
             return $this->fail('Student not found.', 404);
+        }
+        if (!$this->canAccessStudent(
+            $request,
+            $student['user_id'] !== null ? (int) $student['user_id'] : null,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this student.');
         }
 
         $week = Database::fetchOne("SELECT id, week_number_global, week_type FROM `weeks` WHERE id = :id", ['id' => $weekId]);

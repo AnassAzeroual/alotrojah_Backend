@@ -21,6 +21,9 @@ class NotificationController extends BaseController
         if ($user === null) {
             return $this->forbidden();
         }
+        if (!in_array((string) $user['role'], ['admin', 'supervisor', 'teacher'], true)) {
+            return $this->forbidden('Staff access only.');
+        }
 
         $page = max(1, (int) $request->query('page', 1));
         $perPage = 50;
@@ -80,6 +83,9 @@ class NotificationController extends BaseController
         if ($user === null) {
             return $this->forbidden();
         }
+        if (!in_array((string) $user['role'], ['admin', 'supervisor', 'teacher'], true)) {
+            return $this->forbidden('Staff access only.');
+        }
 
         $v = (new Validator($request->json()))
             ->required('recipient_phone')->max('recipient_phone', 30)
@@ -90,11 +96,18 @@ class NotificationController extends BaseController
         }
 
         $body = $request->json();
+        $phone = trim((string) $body['recipient_phone']);
+        if (!preg_match('/^[0-9+()\-\s]{6,30}$/', $phone)) {
+            return $this->unprocessable(['recipient_phone' => ['Enter a valid phone number.']]);
+        }
         $channel = (string) ($body['channel'] ?? 'whatsapp');
+        if (!in_array($channel, ['whatsapp', 'other'], true)) {
+            return $this->unprocessable(['channel' => ['Invalid channel.']]);
+        }
 
         $db = Database::getInstance();
         $insertId = $db->insert('notifications_log', [
-            'recipient_phone' => (string) $body['recipient_phone'],
+            'recipient_phone' => $phone,
             'channel' => $channel,
             'message' => (string) $body['message'],
             'status' => 'queued',
@@ -113,11 +126,18 @@ class NotificationController extends BaseController
      */
     public function show(Request $request): Response
     {
+        $user = $request->user();
+        if ($user === null || !in_array((string) $user['role'], ['admin', 'supervisor', 'teacher'], true)) {
+            return $this->forbidden('Staff access only.');
+        }
         $id = (int) $request->param('notification');
         $db = Database::getInstance();
 
         $r = $db->query('SELECT * FROM notifications_log WHERE id = :id LIMIT 1', ['id' => $id])->fetch();
         if (!$r) {
+            return $this->notFound('Notification not found.');
+        }
+        if (!$this->canAccessLog($user, $r)) {
             return $this->notFound('Notification not found.');
         }
 
@@ -130,11 +150,18 @@ class NotificationController extends BaseController
      */
     public function mark(Request $request): Response
     {
+        $user = $request->user();
+        if ($user === null || !in_array((string) $user['role'], ['admin', 'supervisor', 'teacher'], true)) {
+            return $this->forbidden('Staff access only.');
+        }
         $id = (int) $request->param('notification');
         $db = Database::getInstance();
 
         $r = $db->query('SELECT * FROM notifications_log WHERE id = :id LIMIT 1', ['id' => $id])->fetch();
         if (!$r) {
+            return $this->notFound('Notification not found.');
+        }
+        if (!$this->canAccessLog($user, $r)) {
             return $this->notFound('Notification not found.');
         }
 
@@ -164,6 +191,10 @@ class NotificationController extends BaseController
      */
     public function destroy(Request $request): Response
     {
+        $user = $request->user();
+        if ($user === null || !in_array((string) $user['role'], ['admin', 'supervisor', 'teacher'], true)) {
+            return $this->forbidden('Staff access only.');
+        }
         $id = (int) $request->param('notification');
         $db = Database::getInstance();
 
@@ -171,10 +202,32 @@ class NotificationController extends BaseController
         if (!$r) {
             return $this->notFound('Notification not found.');
         }
+        if (!$this->canAccessLog($user, $r)) {
+            return $this->notFound('Notification not found.');
+        }
 
         $db->delete('notifications_log', 'id = :id', ['id' => $id]);
 
         return $this->ok(null, 'Deleted.');
+    }
+
+    /** Admin sees all; others see their own logs; supervisors additionally see their center. */
+    private function canAccessLog(array $user, array $log): bool
+    {
+        $role = (string) $user['role'];
+        if ($role === 'admin') {
+            return true;
+        }
+        if ((int) ($log['sent_by'] ?? 0) === (int) $user['id']) {
+            return true;
+        }
+        if ($role === 'supervisor' && $log['sent_by'] !== null) {
+            $senderCenter = Database::fetchValue('SELECT center_id FROM `users` WHERE id = :id', ['id' => (int) $log['sent_by']]);
+
+            return $senderCenter !== null && (int) $senderCenter === (int) $user['center_id'];
+        }
+
+        return false;
     }
 
     private function formatNotification(array $r): array

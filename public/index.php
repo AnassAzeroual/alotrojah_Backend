@@ -220,14 +220,28 @@ try {
 } catch (\Throwable $e) {
     $code = $e->getCode();
     $statusCode = is_int($code) && $code >= 400 && $code < 600 ? $code : 500;
+    $debug = Config::get('app_debug', false) === true;
+
+    // Never leak SQL/filesystem details through the API in production.
+    $publicMessage = ($statusCode >= 500 && !$debug)
+        ? 'Internal server error.'
+        : ($e->getMessage() ?: 'Internal server error.');
+
+    error_log(sprintf(
+        '[AlOtrojah] %s: %s in %s:%d',
+        get_class($e),
+        $e->getMessage(),
+        $e->getFile(),
+        $e->getLine(),
+    ));
 
     $errResponse = new Response([
         'success' => false,
-        'message' => $e->getMessage() ?: 'Internal server error.',
+        'message' => $publicMessage,
         'errors' => [
             'code' => 'SERVER_ERROR',
-            'exception' => Config::get('APP_DEBUG') === 'true' ? get_class($e) : null,
-            'file' => Config::get('APP_DEBUG') === 'true' ? $e->getFile() . ':' . $e->getLine() : null,
+            'exception' => $debug ? get_class($e) : null,
+            'file' => $debug ? $e->getFile() . ':' . $e->getLine() : null,
         ],
     ], $statusCode);
 

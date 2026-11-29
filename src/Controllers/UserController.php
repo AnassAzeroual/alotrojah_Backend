@@ -83,7 +83,7 @@ final class UserController extends BaseController
         $v = Validator::make($request->all(), [
             'full_name' => 'required|string',
             'email' => 'required|email',
-            'password' => 'required|string|min:6',
+            'password' => 'required|string|min:8',
             'role' => 'required|in:admin,supervisor,teacher,student,board',
             'phone' => 'nullable|string',
             'center_id' => 'nullable|integer',
@@ -96,8 +96,9 @@ final class UserController extends BaseController
 
         $me = $request->getUser();
         $role = (string) $request->input('role');
-        if ($me['role'] !== 'admin' && $role === 'admin') {
-            return $this->fail('Only admin can create admins.', 403);
+        $isAdmin = $me['role'] === 'admin';
+        if (!$isAdmin && in_array($role, ['admin', 'board'], true)) {
+            return $this->fail('Only admin can create admins or board members.', 403);
         }
 
         $email = trim((string) $request->input('email'));
@@ -105,9 +106,18 @@ final class UserController extends BaseController
             return $this->fail('Email is already registered.', 422, ['email' => ['The email has already been taken.']]);
         }
 
-        $centerId = $me['role'] === 'admin'
+        $centerId = $isAdmin
             ? ($request->input('center_id') ? (int) $request->input('center_id') : null)
             : ($me['center_id'] !== null ? (int) $me['center_id'] : null);
+
+        // Admin and board accounts are platform-wide; they never carry a center.
+        if (in_array($role, ['admin', 'board'], true)) {
+            $centerId = null;
+        }
+
+        if ($centerId !== null && !Database::fetchValue('SELECT 1 FROM `centers` WHERE id = :id', ['id' => $centerId])) {
+            return $this->fail('The selected center is invalid.', 422);
+        }
 
         $teacherType = null;
         if ($role === 'teacher') {
@@ -150,8 +160,12 @@ final class UserController extends BaseController
         }
 
         $me = $request->getUser();
-        if ($me['role'] !== 'admin' && $me['role'] !== 'board' && (int) $user['id'] !== (int) $me['id']) {
-            if ($user['center_id'] !== null && (int) $user['center_id'] !== (int) $me['center_id']) {
+        $isSelf = (int) $user['id'] === (int) $me['id'];
+        if ($me['role'] !== 'admin' && $me['role'] !== 'board' && !$isSelf) {
+            $sameCenter = $me['role'] === 'supervisor'
+                && $user['center_id'] !== null
+                && (int) $user['center_id'] === (int) $me['center_id'];
+            if (!$sameCenter) {
                 return $this->fail('This action is unauthorized.', 403);
             }
         }
@@ -169,6 +183,17 @@ final class UserController extends BaseController
 
         $me = $request->getUser();
         $self = (int) $user['id'] === (int) $me['id'];
+        $isAdmin = $me['role'] === 'admin';
+
+        if (!$self && !$isAdmin) {
+            $canManage = $me['role'] === 'supervisor'
+                && $user['role'] !== 'admin'
+                && $user['center_id'] !== null
+                && (int) $user['center_id'] === (int) $me['center_id'];
+            if (!$canManage) {
+                return $this->fail('This action is unauthorized.', 403);
+            }
+        }
 
         $input = $request->all();
         $deactivating = isset($input['is_active']) && !filter_var($input['is_active'], FILTER_VALIDATE_BOOLEAN);
@@ -183,11 +208,15 @@ final class UserController extends BaseController
             }
         }
 
-        if ($me['role'] !== 'admin') {
-            if (isset($input['role']) && $input['role'] === 'admin') {
-                return $this->fail('Only admin can assign admin role.', 403);
+        if (!$isAdmin) {
+            if (isset($input['role']) && in_array($input['role'], ['admin', 'board'], true)) {
+                return $this->fail('Only admin can assign the admin or board role.', 403);
             }
             unset($input['center_id']);
+        }
+
+        if (isset($input['role']) && !in_array($input['role'], ['admin', 'supervisor', 'teacher', 'student', 'board'], true)) {
+            return $this->fail('The selected role is invalid.', 422);
         }
 
         $updateData = [];
@@ -202,6 +231,9 @@ final class UserController extends BaseController
             $updateData['email'] = $email;
         }
         if (!empty($input['password'])) {
+            if (mb_strlen((string) $input['password']) < 8) {
+                return $this->fail('The password must be at least 8 characters.', 422);
+            }
             $updateData['password_hash'] = Security::hashPassword((string) $input['password']);
         }
         if (isset($input['role'])) {
@@ -209,12 +241,19 @@ final class UserController extends BaseController
             if ($input['role'] !== 'teacher') {
                 $updateData['teacher_type'] = null;
             }
+            if (in_array($input['role'], ['admin', 'board'], true)) {
+                $updateData['center_id'] = null;
+            }
         }
         if (isset($input['phone'])) {
             $updateData['phone'] = $input['phone'];
         }
-        if (array_key_exists('center_id', $input)) {
-            $updateData['center_id'] = $input['center_id'] !== null ? (int) $input['center_id'] : null;
+        if (array_key_exists('center_id', $input) && !array_key_exists('center_id', $updateData)) {
+            $newCenter = $input['center_id'] !== null ? (int) $input['center_id'] : null;
+            if ($newCenter !== null && !Database::fetchValue('SELECT 1 FROM `centers` WHERE id = :id', ['id' => $newCenter])) {
+                return $this->fail('The selected center is invalid.', 422);
+            }
+            $updateData['center_id'] = $newCenter;
         }
         if (isset($input['teacher_type']) && ($input['role'] ?? $user['role']) === 'teacher') {
             $updateData['teacher_type'] = $input['teacher_type'];
@@ -256,6 +295,14 @@ final class UserController extends BaseController
 
         if ($user['role'] === 'admin') {
             return $this->fail('Admin accounts cannot be deleted.', 422);
+        }
+
+        $me = $request->getUser();
+        if ((int) $user['id'] === (int) $me['id']) {
+            return $this->fail('You cannot delete your own account.', 422);
+        }
+        if ($me['role'] !== 'admin' && ($user['center_id'] === null || (int) $user['center_id'] !== (int) $me['center_id'])) {
+            return $this->fail('This action is unauthorized.', 403);
         }
 
         $groups = Database::fetchAll("SELECT id, name FROM `groups` WHERE teacher_id = :tid", ['tid' => $id]);
@@ -305,6 +352,7 @@ final class UserController extends BaseController
 
     public function replace(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin']);
         $id = (int) ($params['id'] ?? $params['user'] ?? 0);
         $user = Database::fetchOne("SELECT * FROM `users` WHERE id = :id", ['id' => $id]);
         if (!$user) {
@@ -334,7 +382,7 @@ final class UserController extends BaseController
         if ($replacer['role'] !== 'teacher' || !(bool) $replacer['is_active']) {
             return $this->fail('The replacer must be an active teacher.', 422);
         }
-        if ((int) $replacer['center_id'] !== (int) $user['center_id']) {
+        if ($user['center_id'] === null || $replacer['center_id'] === null || (int) $replacer['center_id'] !== (int) $user['center_id']) {
             return $this->fail('The replacer must be in the same center.', 422);
         }
         if ($replacer['teacher_type'] !== $user['teacher_type'] && $replacer['teacher_type'] !== 'both') {

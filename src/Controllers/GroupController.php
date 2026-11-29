@@ -103,6 +103,7 @@ final class GroupController extends BaseController
 
     public function stats(Request $request): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $me = $request->getUser();
         $role = $me['role'] ?? 'teacher';
 

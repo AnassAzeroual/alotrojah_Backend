@@ -154,7 +154,11 @@ final class ScoringModuleController extends BaseController
     public function bulk(Request $request): Response
     {
         $this->authorizeRole($request, ['admin', 'supervisor']);
+        $me = $request->getUser();
         $centerId = $request->input('center_id') ? (int) $request->input('center_id') : null;
+        if ($me['role'] !== 'admin') {
+            $centerId = $me['center_id'] !== null ? (int) $me['center_id'] : null;
+        }
         $modules = (array) $request->input('modules');
 
         if (empty($modules)) {

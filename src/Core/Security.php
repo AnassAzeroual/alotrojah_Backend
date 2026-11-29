@@ -20,29 +20,44 @@ final class Security
     {
         $dir = (string) Config::get('storage_path') . '/cache/rate_limit';
         if (!is_dir($dir)) {
-            @mkdir($dir, 0777, true);
+            @mkdir($dir, 0755, true);
         }
 
         $file = $dir . '/' . md5($actionKey) . '.json';
         $now = microtime(true);
         $windowStart = $now - $decaySeconds;
 
-        $requests = [];
-        if (file_exists($file)) {
-            $data = json_decode((string) file_get_contents($file), true);
-            if (is_array($data)) {
-                // Filter out timestamps older than decaySeconds
-                $requests = array_filter($data, fn($ts) => $ts > $windowStart);
-            }
-        }
-
-        if (count($requests) >= $maxRequests) {
+        $handle = @fopen($file, 'c+');
+        if ($handle === false) {
             return false;
         }
 
-        $requests[] = $now;
-        file_put_contents($file, json_encode(array_values($requests)), LOCK_EX);
-        return true;
+        try {
+            if (!flock($handle, LOCK_EX)) {
+                return false;
+            }
+
+            $raw = stream_get_contents($handle);
+            $data = json_decode((string) $raw, true);
+            $requests = is_array($data)
+                ? array_filter($data, static fn($ts) => is_numeric($ts) && (float) $ts > $windowStart)
+                : [];
+
+            if (count($requests) >= $maxRequests) {
+                return false;
+            }
+
+            $requests[] = $now;
+            ftruncate($handle, 0);
+            rewind($handle);
+            fwrite($handle, json_encode(array_values($requests)));
+            fflush($handle);
+
+            return true;
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
     }
 
     public static function sanitizeString(?string $str): string

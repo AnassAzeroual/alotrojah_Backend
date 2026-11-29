@@ -90,12 +90,19 @@ final class AttendanceController extends BaseController
         }
 
         $sessionId = (int) $request->input('session_id');
-        $session = Database::fetchOne("SELECT * FROM `sessions` WHERE id = :id", ['id' => $sessionId]);
+        $session = Database::fetchOne("
+            SELECT s.*, g.center_id AS group_center_id
+            FROM `sessions` s JOIN `groups` g ON g.id = s.group_id
+            WHERE s.id = :id
+        ", ['id' => $sessionId]);
         if (!$session) {
             return $this->fail('Session not found.', 404);
         }
         if (($session['status'] ?? '') === 'cancelled') {
             return $this->fail('Cancelled sessions cannot be edited.', 422);
+        }
+        if (!$this->canEnterMarksForGroup($request, (int) $session['group_id'], (int) $session['group_center_id'])) {
+            return $this->fail('You cannot enter attendance for this group.', 403);
         }
 
         $records = (array) $request->input('records');
@@ -174,7 +181,7 @@ final class AttendanceController extends BaseController
     {
         $id = (int) ($params['id'] ?? $params['attendance'] ?? 0);
         $row = Database::fetchOne("
-            SELECT a.*, s.full_name AS student_name
+            SELECT a.*, s.full_name AS student_name, s.user_id AS student_user_id, s.center_id AS student_center_id
             FROM `attendance` a
             JOIN `students` s ON s.id = a.student_id
             WHERE a.id = :id
@@ -184,6 +191,14 @@ final class AttendanceController extends BaseController
             return $this->fail('Attendance record not found.', 404);
         }
 
+        if (!$this->canAccessStudent(
+            $request,
+            $row['student_user_id'] !== null ? (int) $row['student_user_id'] : null,
+            $row['student_center_id'] !== null ? (int) $row['student_center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this attendance record.');
+        }
+
         return $this->ok($this->formatAttendance($row));
     }
 
@@ -191,6 +206,22 @@ final class AttendanceController extends BaseController
     {
         $this->authorizeRole($request, ['admin', 'supervisor']);
         $id = (int) ($params['id'] ?? $params['attendance'] ?? 0);
+
+        $row = Database::fetchOne("
+            SELECT a.id, s.center_id AS student_center_id
+            FROM `attendance` a JOIN `students` s ON s.id = a.student_id
+            WHERE a.id = :id
+        ", ['id' => $id]);
+        if (!$row) {
+            return $this->fail('Attendance record not found.', 404);
+        }
+        if (!$this->canManageCenterRecord(
+            $request,
+            $row['student_center_id'] !== null ? (int) $row['student_center_id'] : null,
+            ['supervisor'],
+        )) {
+            return $this->forbidden('You cannot delete this attendance record.');
+        }
 
         Database::delete('attendance', 'id = :id', ['id' => $id]);
         return $this->ok(null, 'Deleted.');

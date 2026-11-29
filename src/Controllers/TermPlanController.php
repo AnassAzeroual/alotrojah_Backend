@@ -186,6 +186,17 @@ final class TermPlanController extends BaseController
         if (!$plan) {
             return $this->fail('Term plan not found.', 404);
         }
+        $student = Database::fetchOne(
+            'SELECT user_id, center_id FROM `students` WHERE id = :id',
+            ['id' => (int) $plan['student_id']],
+        );
+        if (!$student || !$this->canAccessStudent(
+            $request,
+            $student['user_id'] !== null ? (int) $student['user_id'] : null,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this term plan.');
+        }
 
         return $this->ok($this->formatTermPlan($plan));
     }
@@ -194,6 +205,19 @@ final class TermPlanController extends BaseController
     {
         $this->authorizeRole($request, ['admin', 'supervisor']);
         $id = (int) ($params['id'] ?? $params['termPlan'] ?? 0);
+
+        $plan = Database::fetchOne('SELECT id, student_id FROM `term_plans` WHERE id = :id', ['id' => $id]);
+        if (!$plan) {
+            return $this->fail('Term plan not found.', 404);
+        }
+        $student = Database::fetchOne('SELECT center_id FROM `students` WHERE id = :id', ['id' => (int) $plan['student_id']]);
+        if (!$student || !$this->canManageCenterRecord(
+            $request,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+            ['supervisor'],
+        )) {
+            return $this->forbidden('You cannot delete this term plan.');
+        }
 
         Database::delete('term_plans', 'id = :id', ['id' => $id]);
         return $this->ok(null, 'Deleted.');

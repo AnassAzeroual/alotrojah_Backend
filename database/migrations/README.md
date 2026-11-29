@@ -32,7 +32,15 @@ Rejected automatically:
 - `ALTER TABLE ... DROP|MODIFY|CHANGE ...`
 - Comma-separated `ALTER TABLE ... ADD ..., DROP ...`
 
-Destructive changes must be reviewed and applied manually through phpMyAdmin after a database backup.
+## Reviewed exceptions
+
+`MigrationSafetyPolicy` keeps an exact-statement allowlist for rare,
+non-additive fixes. Currently it contains only the
+`announcements.group_id` nullability widening (20261129120000) needed for
+platform-wide announcements. Adding another entry requires code review; every
+other statement still follows the rules above.
+
+Destructive changes must otherwise be reviewed and applied manually through phpMyAdmin after a database backup.
 
 Other rules:
 

@@ -113,7 +113,7 @@ final class ExamController extends BaseController
             return $this->fail('Student not found.', 404);
         }
 
-        if ($me['role'] !== 'admin' && (int) $student['center_id'] !== (int) $me['center_id']) {
+        if (!$this->canManageCenterRecord($request, (int) $student['center_id'], ['supervisor', 'teacher'])) {
             return $this->fail('Student is in another center.', 403);
         }
 
@@ -127,11 +127,22 @@ final class ExamController extends BaseController
                 $seasonId = (int) Database::fetchValue("SELECT id FROM `academic_seasons` WHERE center_id = :cid AND is_current = 1 LIMIT 1", ['cid' => $student['center_id']])
                     ?: (int) Database::fetchValue("SELECT id FROM `academic_seasons` WHERE is_current = 1 LIMIT 1");
             }
+            $seasonRow = Database::fetchOne("SELECT id, center_id FROM `academic_seasons` WHERE id = :id", ['id' => $seasonId]);
+            if (!$seasonRow || ($seasonRow['center_id'] !== null && (int) $seasonRow['center_id'] !== (int) $student['center_id'])) {
+                return $this->fail('Season belongs to another center.', 422);
+            }
         } else {
             $termId = (int) $request->input('term_id');
-            $term = Database::fetchOne("SELECT id, season_id FROM `terms` WHERE id = :id", ['id' => $termId]);
+            $term = Database::fetchOne("
+                SELECT t.id, t.season_id, s.center_id AS season_center_id
+                FROM `terms` t JOIN `academic_seasons` s ON s.id = t.season_id
+                WHERE t.id = :id
+            ", ['id' => $termId]);
             if (!$term) {
                 return $this->fail('Term not found.', 404);
+            }
+            if ($term['season_center_id'] !== null && (int) $term['season_center_id'] !== (int) $student['center_id']) {
+                return $this->fail('Term belongs to another center.', 422);
             }
             $seasonId = (int) $term['season_id'];
         }
@@ -211,16 +222,41 @@ final class ExamController extends BaseController
             return $this->fail('Exam not found.', 404);
         }
 
+        $examStudent = Database::fetchOne(
+            'SELECT id, user_id, center_id FROM `students` WHERE id = :id',
+            ['id' => (int) $exam['student_id']],
+        );
+        if (!$examStudent || !$this->canAccessStudent(
+            $request,
+            $examStudent['user_id'] !== null ? (int) $examStudent['user_id'] : null,
+            $examStudent['center_id'] !== null ? (int) $examStudent['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this exam.');
+        }
+
         $questions = Database::fetchAll("SELECT * FROM `exam_questions` WHERE exam_id = :eid ORDER BY sort_order ASC, question_no ASC", ['eid' => $id]);
         return $this->ok($this->formatExam($exam, array_map([$this, 'formatQuestion'], $questions)));
     }
 
     public function update(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $id = (int) ($params['id'] ?? $params['exam'] ?? 0);
         $exam = Database::fetchOne("SELECT * FROM `exams` WHERE id = :id", ['id' => $id]);
         if (!$exam) {
             return $this->fail('Exam not found.', 404);
+        }
+
+        $examStudent = Database::fetchOne(
+            'SELECT id, user_id, center_id FROM `students` WHERE id = :id',
+            ['id' => (int) $exam['student_id']],
+        );
+        if (!$examStudent || !$this->canManageCenterRecord(
+            $request,
+            $examStudent['center_id'] !== null ? (int) $examStudent['center_id'] : null,
+            ['supervisor', 'teacher'],
+        )) {
+            return $this->forbidden('You cannot edit this exam.');
         }
 
         $input = $request->all();
@@ -234,10 +270,25 @@ final class ExamController extends BaseController
             if (!$termId) {
                 return $this->fail('A term is required for this exam type.', 422, ['code' => 'TERM_REQUIRED']);
             }
-            $term = Database::fetchOne("SELECT season_id FROM `terms` WHERE id = :id", ['id' => (int) $termId]);
-            if ($term) {
-                $update['season_id'] = (int) $term['season_id'];
-                $update['term_id'] = (int) $termId;
+            $term = Database::fetchOne("
+                SELECT t.season_id, s.center_id AS season_center_id
+                FROM `terms` t JOIN `academic_seasons` s ON s.id = t.season_id
+                WHERE t.id = :id
+            ", ['id' => (int) $termId]);
+            if (!$term) {
+                return $this->fail('Term not found.', 404);
+            }
+            if ($term['season_center_id'] !== null && (int) $term['season_center_id'] !== (int) $examStudent['center_id']) {
+                return $this->fail('Term belongs to another center.', 422);
+            }
+            $update['season_id'] = (int) $term['season_id'];
+            $update['term_id'] = (int) $termId;
+        }
+
+        if (array_key_exists('examiner_id', $input) && $input['examiner_id'] !== null) {
+            $examiner = Database::fetchOne("SELECT id, role, center_id FROM `users` WHERE id = :id", ['id' => (int) $input['examiner_id']]);
+            if (!$examiner || $examiner['role'] !== 'teacher' || (int) $examiner['center_id'] !== (int) $examStudent['center_id']) {
+                return $this->fail('The examiner must be a teacher in the same center.', 422);
             }
         }
 
@@ -267,6 +318,22 @@ final class ExamController extends BaseController
         $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $id = (int) ($params['id'] ?? $params['exam'] ?? 0);
 
+        $exam = Database::fetchOne('SELECT id, student_id FROM `exams` WHERE id = :id', ['id' => $id]);
+        if (!$exam) {
+            return $this->fail('Exam not found.', 404);
+        }
+        $examStudent = Database::fetchOne(
+            'SELECT id, center_id FROM `students` WHERE id = :id',
+            ['id' => (int) $exam['student_id']],
+        );
+        if (!$examStudent || !$this->canManageCenterRecord(
+            $request,
+            $examStudent['center_id'] !== null ? (int) $examStudent['center_id'] : null,
+            ['supervisor', 'teacher'],
+        )) {
+            return $this->forbidden('You cannot delete this exam.');
+        }
+
         Database::delete('exam_questions', 'exam_id = :id', ['id' => $id]);
         Database::delete('exams', 'id = :id', ['id' => $id]);
         return $this->ok(null, 'Deleted.');
@@ -274,14 +341,14 @@ final class ExamController extends BaseController
 
     public function weeklyTemplate(Request $request): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $groupId = (int) $request->query('group_id');
         $group = Database::fetchOne("SELECT id, center_id FROM `groups` WHERE id = :id", ['id' => $groupId]);
         if (!$group) {
             return $this->fail('Group not found.', 404);
         }
 
-        $me = $request->getUser();
-        if ($me['role'] !== 'admin' && (int) $group['center_id'] !== (int) $me['center_id']) {
+        if (!$this->canManageCenterRecord($request, (int) $group['center_id'], ['supervisor', 'teacher'])) {
             return $this->fail('Group belongs to another center.', 403);
         }
 
@@ -350,7 +417,7 @@ final class ExamController extends BaseController
         }
 
         $me = $request->getUser();
-        if ($me['role'] !== 'admin' && (int) $group['center_id'] !== (int) $me['center_id']) {
+        if (!$this->canManageCenterRecord($request, (int) $group['center_id'], ['supervisor', 'teacher'])) {
             return $this->fail('Group belongs to another center.', 403);
         }
 
@@ -378,6 +445,27 @@ final class ExamController extends BaseController
         $examDate = (string) $request->input('exam_date');
         $rows = (array) $request->input('rows');
         $examinerId = (int) $me['id'];
+
+        $groupStudents = [];
+        foreach (Database::fetchAll('SELECT id FROM `students` WHERE group_id = :gid', ['gid' => $groupId]) as $studentRow) {
+            $groupStudents[(int) $studentRow['id']] = true;
+        }
+        foreach ($rows as $r) {
+            $studentId = (int) ($r['student_id'] ?? 0);
+            if (!$studentId || !isset($groupStudents[$studentId])) {
+                return $this->fail('A weekly exam row references a student outside this group.', 422);
+            }
+            $rowScores = is_array($r['scores'] ?? null) ? $r['scores'] : [];
+            foreach ($byCode as $code => $mod) {
+                if (!array_key_exists($code, $rowScores)) {
+                    continue;
+                }
+                $val = $rowScores[$code];
+                if (!is_numeric($val) || (float) $val < 0 || (float) $val > (float) $mod['max_points']) {
+                    return $this->fail('A weekly exam score is outside the module range.', 422);
+                }
+            }
+        }
 
         $createdExamIds = [];
 

@@ -6,15 +6,13 @@ declare(strict_types=1);
  * Create the first admin for the native v2 backend.
  *
  * Usage:
- *   php deploy_script/seed-admin.php
- *   php deploy_script/seed-admin.php --email=admin@example.org --password=password123 --name=Admin
+ *   php deploy_script/seed-admin.php --email=you@example.org --password='<strong password>' --name=Admin
  *
- * Defaults:
- *   ADMIN_EMAIL    admin@example.org
- *   ADMIN_PASSWORD password123
- *   ADMIN_NAME     Admin
+ * Environment fallback:
+ *   ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_NAME
  *
  * Safety:
+ *   - No default credentials: email and a >=12-character password are required.
  *   - Refuses to run when users already exist unless --force is passed.
  *   - Refuses to overwrite an existing email.
  *   - Never prints the password or hash.
@@ -39,24 +37,19 @@ use App\Core\Security;
 
 $options = getopt('', ['email::', 'password::', 'name::', 'force']);
 
-$email = strtolower(trim((string) ($options['email'] ?? getenv('ADMIN_EMAIL') ?: 'admin@example.org')));
-$password = (string) ($options['password'] ?? getenv('ADMIN_PASSWORD') ?: 'password123');
+$email = strtolower(trim((string) ($options['email'] ?? getenv('ADMIN_EMAIL') ?: '')));
+$password = (string) ($options['password'] ?? getenv('ADMIN_PASSWORD') ?: '');
 $name = trim((string) ($options['name'] ?? getenv('ADMIN_NAME') ?: 'Admin'));
 $force = array_key_exists('force', $options);
 
 Config::load(BASE_PATH.'/.env');
 
-if (Config::get('app_env') === 'production' && $password === 'password123' && ! $force) {
-    fwrite(STDERR, "Refusing the default password in production; set ADMIN_PASSWORD or pass --force.\n");
-    exit(1);
-}
-
 if ($email === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
-    fwrite(STDERR, "Invalid admin email.\n");
+    fwrite(STDERR, "An explicit, valid admin email is required (--email or ADMIN_EMAIL).\n");
     exit(1);
 }
-if (strlen($password) < 6) {
-    fwrite(STDERR, "Admin password must be at least 6 characters.\n");
+if (strlen($password) < 12) {
+    fwrite(STDERR, "An explicit admin password of at least 12 characters is required (--password or ADMIN_PASSWORD).\n");
     exit(1);
 }
 

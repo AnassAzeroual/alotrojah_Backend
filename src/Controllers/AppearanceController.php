@@ -13,15 +13,9 @@ final class AppearanceController extends BaseController
 {
     private function formatAppearance(?array $row, ?int $centerId, Request $request): array
     {
-        $appUrl = rtrim((string) Config::get('app_url', 'http://localhost:8000'), '/');
-        // Prefer request host if available
-        $host = $request->header('host');
-        if ($host) {
-            $proto = $request->header('x-forwarded-proto', 'http');
-            $baseUrl = "{$proto}://{$host}";
-        } else {
-            $baseUrl = $appUrl;
-        }
+        // Build asset URLs from the configured API origin only. Never trust the
+        // Host / X-Forwarded-Proto headers (host-header injection).
+        $baseUrl = rtrim((string) Config::get('app_url', 'http://localhost:8000'), '/');
 
         $bgUrl = null;
         if (!empty($row['background_path'])) {
@@ -133,17 +127,31 @@ final class AppearanceController extends BaseController
         }
 
         $file = $request->file('image');
-        if (!$file || empty($file['tmp_name']) || $file['error'] !== UPLOAD_ERR_OK) {
+        if (!$file || empty($file['tmp_name']) || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
             return $this->fail('Image file is required.', 422, ['image' => ['The image field is required.']]);
+        }
+        if ((int) ($file['size'] ?? 0) > 2 * 1024 * 1024) {
+            return $this->fail('Images must be 2 MB or smaller.', 422, ['image' => ['The image is too large.']]);
+        }
+        $info = @getimagesize($file['tmp_name']);
+        $allowed = [
+            IMAGETYPE_JPEG => 'jpg',
+            IMAGETYPE_PNG => 'png',
+            IMAGETYPE_WEBP => 'webp',
+            IMAGETYPE_GIF => 'gif',
+        ];
+        $imageType = is_array($info) ? ($info[2] ?? null) : null;
+        if (!is_array($info) || !isset($allowed[$imageType])) {
+            return $this->fail('Only JPEG, PNG, WebP, or GIF images are allowed.', 422, ['image' => ['Unsupported image type.']]);
         }
 
         $centerId = $this->centerId($request, true);
         $uploadDir = (string) Config::get('upload_path') . "/appearance/{$kind}";
         if (!is_dir($uploadDir)) {
-            @mkdir($uploadDir, 0777, true);
+            @mkdir($uploadDir, 0755, true);
         }
 
-        $ext = pathinfo($file['name'], PATHINFO_EXTENSION) ?: 'jpg';
+        $ext = $allowed[$imageType];
         $filename = bin2hex(random_bytes(16)) . '.' . $ext;
         $destPath = $uploadDir . '/' . $filename;
 

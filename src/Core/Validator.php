@@ -81,6 +81,7 @@ final class Validator
 
             $isRequired = in_array('required', $ruleList, true);
             $isNullable = in_array('nullable', $ruleList, true);
+            $numericField = in_array('integer', $ruleList, true) || in_array('numeric', $ruleList, true);
 
             if ($value === null || $value === '') {
                 if ($isRequired) {
@@ -111,15 +112,19 @@ final class Validator
                     }
                 } elseif (str_starts_with($rule, 'min:')) {
                     $min = (float) substr($rule, 4);
-                    if (is_numeric($value) && (float) $value < $min) {
-                        $this->addError($field, "The {$field} must be at least {$min}.");
+                    if ($numericField && is_numeric($value)) {
+                        if ((float) $value < $min) {
+                            $this->addError($field, "The {$field} must be at least {$min}.");
+                        }
                     } elseif (is_string($value) && mb_strlen($value) < $min) {
                         $this->addError($field, "The {$field} must be at least {$min} characters.");
                     }
                 } elseif (str_starts_with($rule, 'max:')) {
                     $max = (float) substr($rule, 4);
-                    if (is_numeric($value) && (float) $value > $max) {
-                        $this->addError($field, "The {$field} may not be greater than {$max}.");
+                    if ($numericField && is_numeric($value)) {
+                        if ((float) $value > $max) {
+                            $this->addError($field, "The {$field} may not be greater than {$max}.");
+                        }
                     } elseif (is_string($value) && mb_strlen($value) > $max) {
                         $this->addError($field, "The {$field} may not be greater than {$max} characters.");
                     }

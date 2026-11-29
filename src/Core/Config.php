@@ -22,6 +22,11 @@ final class Config
             'app_url' => 'http://localhost:8000',
             'app_timezone' => 'Africa/Casablanca',
 
+            // Only enable when the origin is reachable exclusively through a
+            // trusted proxy (e.g. Cloudflare). Otherwise clients can spoof
+            // CF-Connecting-IP / X-Forwarded-For and evade rate limits.
+            'trust_proxy' => false,
+
             'db_host' => '127.0.0.1',
             'db_port' => 3306,
             'db_database' => 'alotrojah_dev',

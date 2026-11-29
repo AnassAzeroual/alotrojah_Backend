@@ -18,8 +18,20 @@ class DelegationController extends BaseController
      */
     public function index(Request $request): Response
     {
+        $user = $request->user();
+        if ($user === null) {
+            return $this->forbidden();
+        }
         $groupId = (int) $request->param('group');
         $db = Database::getInstance();
+
+        $group = $db->query('SELECT id, center_id, teacher_id FROM `groups` WHERE id = :id LIMIT 1', ['id' => $groupId])->fetch();
+        if (!$group) {
+            return $this->notFound('Group not found.');
+        }
+        if (!$this->canManageDelegations($user, $group, $db)) {
+            return $this->forbidden('You cannot manage delegations for this group.');
+        }
 
         $rows = $db->query(
             'SELECT * FROM delegation_tokens WHERE group_id = :gid ORDER BY id DESC LIMIT 50',
@@ -53,6 +65,9 @@ class DelegationController extends BaseController
         $group = $db->query('SELECT * FROM `groups` WHERE id = :id LIMIT 1', ['id' => $groupId])->fetch();
         if (!$group) {
             return $this->notFound('Group not found.');
+        }
+        if (!$this->canManageDelegations($user, $group, $db)) {
+            return $this->forbidden('You cannot manage delegations for this group.');
         }
 
         $v = (new Validator($request->json()))
@@ -167,11 +182,42 @@ class DelegationController extends BaseController
         }
 
         if ($user['role'] !== 'admin' && (int) $d['granter_teacher_id'] !== (int) $user['id']) {
-            return $this->forbidden('Only granter or admin can revoke.');
+            $supervisorOk = false;
+            if ($user['role'] === 'supervisor') {
+                $groupCenter = Database::fetchValue('SELECT center_id FROM `groups` WHERE id = :id', ['id' => (int) $d['group_id']]);
+                $supervisorOk = $groupCenter !== null && (int) $groupCenter === (int) $user['center_id'];
+            }
+            if (!$supervisorOk) {
+                return $this->forbidden('Only granter, center supervisor, or admin can revoke.');
+            }
         }
 
         $db->update('delegation_tokens', ['is_revoked' => 1], 'id = :id', ['id' => $id]);
 
         return $this->ok(null, 'Revoked.');
+    }
+
+    /** Admin any group; supervisor same center; teacher owns or co-teaches it. */
+    private function canManageDelegations(array $user, array $group, $db): bool
+    {
+        $role = (string) $user['role'];
+        if ($role === 'admin') {
+            return true;
+        }
+        if ($role === 'supervisor') {
+            return (int) $group['center_id'] === (int) $user['center_id'];
+        }
+        if ($role === 'teacher') {
+            if ((int) ($group['teacher_id'] ?? 0) === (int) $user['id']) {
+                return true;
+            }
+
+            return (bool) $db->fetchValue(
+                'SELECT 1 FROM `group_teachers` WHERE group_id = :gid AND user_id = :uid LIMIT 1',
+                ['gid' => (int) $group['id'], 'uid' => (int) $user['id']],
+            );
+        }
+
+        return false;
     }
 }

@@ -30,9 +30,16 @@ class ReportController extends BaseController
         $termId = (int) $request->query('term_id');
         $db = Database::getInstance();
 
-        $student = $db->query('SELECT id, full_name FROM students WHERE id = :id LIMIT 1', ['id' => $studentId])->fetch();
+        $student = $db->query('SELECT id, full_name, user_id, center_id FROM students WHERE id = :id LIMIT 1', ['id' => $studentId])->fetch();
         if (!$student) {
             return $this->notFound('Student not found.');
+        }
+        if (!$this->canAccessStudent(
+            $request,
+            $student['user_id'] !== null ? (int) $student['user_id'] : null,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this student.');
         }
 
         $term = $db->query('SELECT id, name_ar, season_id FROM terms WHERE id = :id LIMIT 1', ['id' => $termId])->fetch();
@@ -199,9 +206,16 @@ class ReportController extends BaseController
         $seasonId = (int) $request->query('season_id');
         $db = Database::getInstance();
 
-        $student = $db->query('SELECT id, full_name FROM students WHERE id = :id LIMIT 1', ['id' => $studentId])->fetch();
+        $student = $db->query('SELECT id, full_name, user_id, center_id FROM students WHERE id = :id LIMIT 1', ['id' => $studentId])->fetch();
         if (!$student) {
             return $this->notFound('Student not found.');
+        }
+        if (!$this->canAccessStudent(
+            $request,
+            $student['user_id'] !== null ? (int) $student['user_id'] : null,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this student.');
         }
 
         $seasonResult = $db->query(

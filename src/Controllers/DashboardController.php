@@ -94,6 +94,11 @@ class DashboardController extends BaseController
         $studentId = (int) $request->query('student_id');
         $seasonId = (int) $request->query('season_id');
 
+        $scopeError = $this->studentScope($request, $studentId);
+        if ($scopeError !== null) {
+            return $scopeError;
+        }
+
         $row = $this->getSeasonRow($studentId, $seasonId);
 
         return $this->ok($row);
@@ -115,6 +120,11 @@ class DashboardController extends BaseController
 
         $studentId = (int) $request->query('student_id');
         $seasonId = (int) $request->query('season_id');
+
+        $scopeError = $this->studentScope($request, $studentId);
+        if ($scopeError !== null) {
+            return $scopeError;
+        }
 
         $rows = $this->getWeeklyProgress($studentId, $seasonId);
 
@@ -456,6 +466,12 @@ class DashboardController extends BaseController
 
         $studentId = (int) $request->query('student_id');
         $seasonId = (int) $request->query('season_id');
+
+        $scopeError = $this->studentScope($request, $studentId);
+        if ($scopeError !== null) {
+            return $scopeError;
+        }
+
         $db = Database::getInstance();
 
         $avgs = $this->getSeasonAvgs($studentId, $seasonId);
@@ -488,6 +504,24 @@ class DashboardController extends BaseController
             'divisor' => $divisor,
             'final' => $finalScore,
         ]);
+    }
+
+    /** Central pupil scope: admin/board any; staff same center; student self. */
+    private function studentScope(Request $request, int $studentId): ?Response
+    {
+        $student = Database::fetchOne('SELECT user_id, center_id FROM `students` WHERE id = :id', ['id' => $studentId]);
+        if (!$student) {
+            return $this->notFound('Student not found.');
+        }
+        if (!$this->canAccessStudent(
+            $request,
+            $student['user_id'] !== null ? (int) $student['user_id'] : null,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this student.');
+        }
+
+        return null;
     }
 
     private function getSeasonRow(int $studentId, int $seasonId): ?array

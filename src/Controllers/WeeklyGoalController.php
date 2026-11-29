@@ -33,7 +33,10 @@ final class WeeklyGoalController extends BaseController
         $conditions = [];
         $params = [];
 
-        if ($role !== 'admin' && $role !== 'board') {
+        if ($role === 'student') {
+            $conditions[] = "s.user_id = :my_uid";
+            $params['my_uid'] = (int) $me['id'];
+        } elseif ($role !== 'admin' && $role !== 'board') {
             $conditions[] = "s.center_id = :cid";
             $params['cid'] = (int) $me['center_id'];
         }
@@ -139,6 +142,17 @@ final class WeeklyGoalController extends BaseController
         if (!$goal) {
             return $this->fail('Weekly goal not found.', 404);
         }
+        $student = Database::fetchOne(
+            'SELECT user_id, center_id FROM `students` WHERE id = :id',
+            ['id' => (int) $goal['student_id']],
+        );
+        if (!$student || !$this->canAccessStudent(
+            $request,
+            $student['user_id'] !== null ? (int) $student['user_id'] : null,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this weekly goal.');
+        }
 
         return $this->ok($this->formatGoal($goal));
     }
@@ -147,6 +161,19 @@ final class WeeklyGoalController extends BaseController
     {
         $this->authorizeRole($request, ['admin', 'supervisor']);
         $id = (int) ($params['id'] ?? $params['weeklyGoal'] ?? 0);
+
+        $goal = Database::fetchOne('SELECT id, student_id FROM `weekly_goals` WHERE id = :id', ['id' => $id]);
+        if (!$goal) {
+            return $this->fail('Weekly goal not found.', 404);
+        }
+        $student = Database::fetchOne('SELECT center_id FROM `students` WHERE id = :id', ['id' => (int) $goal['student_id']]);
+        if (!$student || !$this->canManageCenterRecord(
+            $request,
+            $student['center_id'] !== null ? (int) $student['center_id'] : null,
+            ['supervisor'],
+        )) {
+            return $this->forbidden('You cannot delete this weekly goal.');
+        }
 
         Database::delete('weekly_goals', 'id = :id', ['id' => $id]);
         return $this->ok(null, 'Deleted.');

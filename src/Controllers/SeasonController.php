@@ -199,12 +199,16 @@ final class SeasonController extends BaseController
         if (!$row) {
             return $this->fail('Season not found.', 404);
         }
+        if (!$this->isGlobalScope($request) && $row['center_id'] !== null && (int) $row['center_id'] !== (int) $request->centerId()) {
+            return $this->forbidden('Season belongs to another center.');
+        }
 
         return $this->ok($this->formatSeason($row));
     }
 
     public function update(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor']);
         $id = (int) ($params['id'] ?? $params['season'] ?? 0);
         $season = Database::fetchOne("SELECT * FROM `academic_seasons` WHERE id = :id", ['id' => $id]);
         if (!$season) {
@@ -248,6 +252,7 @@ final class SeasonController extends BaseController
 
     public function activate(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor']);
         $id = (int) ($params['id'] ?? $params['season'] ?? 0);
         $season = Database::fetchOne("SELECT * FROM `academic_seasons` WHERE id = :id", ['id' => $id]);
         if (!$season) {
@@ -287,6 +292,11 @@ final class SeasonController extends BaseController
         $season = Database::fetchOne("SELECT * FROM `academic_seasons` WHERE id = :id", ['id' => $id]);
         if (!$season) {
             return $this->fail('Season not found.', 404);
+        }
+
+        $me = $request->getUser();
+        if ($me['role'] !== 'admin' && ($season['center_id'] === null || (int) $season['center_id'] !== (int) $me['center_id'])) {
+            return $this->forbidden('Season belongs to another center.');
         }
 
         $hasFacts = Database::fetchValue("SELECT 1 FROM `memorization_logs` WHERE season_id = :id LIMIT 1", ['id' => $id])

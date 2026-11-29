@@ -21,7 +21,7 @@ define('DEPLOY_TOKEN', '__DEPLOY_TOKEN__');
 
 header('Content-Type: application/json');
 
-$token = (string) ($_SERVER['HTTP_X_DEPLOY_TOKEN'] ?? $_GET['token'] ?? '');
+$token = (string) ($_SERVER['HTTP_X_DEPLOY_TOKEN'] ?? '');
 if (! hash_equals(DEPLOY_TOKEN, $token)) {
     http_response_code(403);
     echo json_encode(['ok' => false, 'error' => 'forbidden']);
@@ -189,7 +189,9 @@ $zip->close();
 
 $action = (string) ($_GET['action'] ?? 'deploy');
 $shouldMigrate = $action === 'migrate' || ($_POST['migrate'] ?? '') === '1';
-$shouldSeed = in_array($action, ['seed', 'migrate'], true) || ($_POST['seed'] ?? '') === '1';
+// Seeding is explicit-only: a deploy/migrate must never create an admin with
+// default credentials on a fresh database.
+$shouldSeed = $action === 'seed' || ($_POST['seed'] ?? '') === '1';
 $migrationLog = '(not requested)';
 $migrationOk = null;
 $referenceLog = '(not requested)';
@@ -256,35 +258,41 @@ if ($shouldSeed && $migrationOk !== false) {
     try {
         \App\Core\Config::load($dest.'/.env');
 
-        $adminEmail = strtolower(trim((string) ($_POST['admin_email'] ?? $_GET['admin_email'] ?? 'admin@example.org')));
-        $adminPassword = (string) ($_POST['admin_password'] ?? 'password123');
+        $adminEmail = strtolower(trim((string) ($_POST['admin_email'] ?? getenv('SEED_ADMIN_EMAIL') ?: '')));
+        $adminPassword = (string) ($_POST['admin_password'] ?? getenv('SEED_ADMIN_PASSWORD') ?: '');
         $adminName = trim((string) ($_POST['admin_name'] ?? 'Admin'));
 
         if (! filter_var($adminEmail, FILTER_VALIDATE_EMAIL)) {
-            throw new RuntimeException('invalid admin email');
+            throw new RuntimeException('admin_email is required (valid email)');
         }
-        if (strlen($adminPassword) < 6) {
-            throw new RuntimeException('admin password too short');
+        if (strlen($adminPassword) < 12) {
+            throw new RuntimeException('admin_password is required (minimum 12 characters)');
         }
 
-        $existing = \App\Core\Database::fetchOne(
-            'SELECT id, role FROM `users` WHERE email = :email LIMIT 1',
-            ['email' => $adminEmail],
-        );
-        if ($existing !== null) {
-            $seedLog = "admin already exists (id={$existing['id']}); no change";
+        $adminCount = (int) \App\Core\Database::fetchValue("SELECT COUNT(*) FROM `users` WHERE role = 'admin'");
+        if ($adminCount > 0) {
+            $seedLog = "an admin already exists ({$adminCount}); no seed performed";
             $seedOk = true;
         } else {
-            $id = \App\Core\Database::insert('users', [
-                'full_name' => $adminName,
-                'email' => $adminEmail,
-                'password_hash' => \App\Core\Security::hashPassword($adminPassword),
-                'role' => 'admin',
-                'teacher_type' => null,
-                'is_active' => 1,
-            ]);
-            $seedLog = "created admin id={$id}";
-            $seedOk = true;
+            $existing = \App\Core\Database::fetchOne(
+                'SELECT id, role FROM `users` WHERE email = :email LIMIT 1',
+                ['email' => $adminEmail],
+            );
+            if ($existing !== null) {
+                $seedLog = "admin already exists (id={$existing['id']}); no change";
+                $seedOk = true;
+            } else {
+                $id = \App\Core\Database::insert('users', [
+                    'full_name' => $adminName,
+                    'email' => $adminEmail,
+                    'password_hash' => \App\Core\Security::hashPassword($adminPassword),
+                    'role' => 'admin',
+                    'teacher_type' => null,
+                    'is_active' => 1,
+                ]);
+                $seedLog = "created admin id={$id}";
+                $seedOk = true;
+            }
         }
     } catch (Throwable $e) {
         $seedOk = false;

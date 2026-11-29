@@ -203,9 +203,25 @@ final class Request
 
     public function ip(): string
     {
-        return $_SERVER['HTTP_CF_CONNECTING_IP']
-            ?? $_SERVER['HTTP_X_FORWARDED_FOR']
-            ?? $_SERVER['REMOTE_ADDR']
-            ?? '127.0.0.1';
+        $remote = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+
+        if (!filter_var(Config::get('trust_proxy', false), FILTER_VALIDATE_BOOLEAN)) {
+            return $remote;
+        }
+
+        $cf = $_SERVER['HTTP_CF_CONNECTING_IP'] ?? null;
+        if (is_string($cf) && filter_var($cf, FILTER_VALIDATE_IP)) {
+            return $cf;
+        }
+
+        $xff = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null;
+        if (is_string($xff) && $xff !== '') {
+            $first = trim(explode(',', $xff)[0]);
+            if (filter_var($first, FILTER_VALIDATE_IP)) {
+                return $first;
+            }
+        }
+
+        return $remote;
     }
 }

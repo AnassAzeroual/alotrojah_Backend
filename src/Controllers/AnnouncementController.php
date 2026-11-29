@@ -117,6 +117,10 @@ class AnnouncementController extends BaseController
         if ($user === null) {
             return $this->forbidden();
         }
+        $role = (string) $user['role'];
+        if (!in_array($role, ['admin', 'supervisor', 'teacher'], true)) {
+            return $this->forbidden('Only staff can publish announcements.');
+        }
 
         $v = (new Validator($request->json()))
             ->required('audience')->in('audience', ['all', 'teachers', 'manager', 'my_students'])
@@ -131,6 +135,10 @@ class AnnouncementController extends BaseController
         $audience = (string) $body['audience'];
         $groupId = !empty($body['group_id']) ? (int) $body['group_id'] : null;
 
+        if ($role !== 'admin' && in_array($audience, ['all', 'manager'], true)) {
+            return $this->forbidden('Only admin can publish platform-wide announcements.');
+        }
+
         $db = Database::getInstance();
 
         if ($audience === 'my_students') {
@@ -141,13 +149,12 @@ class AnnouncementController extends BaseController
             if (!$group) {
                 return $this->notFound('Group not found.');
             }
-
-            if ($user['role'] === 'teacher' && (int) $group['teacher_id'] !== (int) $user['id']) {
+            if (!$this->canAddressGroup($user, $groupId, $db)) {
                 return $this->fail('You may only address your own students.', 403);
             }
-            if ($user['role'] === 'supervisor' && (int) $group['center_id'] !== (int) $user['center_id']) {
-                return $this->fail('Group is in another center.', 403);
-            }
+        } else {
+            // Non-group audiences carry no group (the column is nullable).
+            $groupId = null;
         }
 
         $insertId = $db->insert('announcements', [
@@ -191,7 +198,7 @@ class AnnouncementController extends BaseController
         $db = Database::getInstance();
 
         $r = $db->query(
-            'SELECT a.*, u.id as u_id, u.full_name as u_name
+            'SELECT a.*, u.id as u_id, u.full_name as u_name, u.center_id as author_center_id
              FROM announcements a
              LEFT JOIN users u ON u.id = a.author_id
              WHERE a.id = :id LIMIT 1',
@@ -200,6 +207,34 @@ class AnnouncementController extends BaseController
 
         if (!$r) {
             return $this->notFound('Announcement not found.');
+        }
+
+        $user = $request->user();
+        if ($user === null) {
+            return $this->forbidden();
+        }
+        $role = (string) $user['role'];
+        $isAuthor = (int) $r['author_id'] === (int) $user['id'];
+        if ($role !== 'admin' && $role !== 'board' && !$isAuthor) {
+            $allowed = $r['audience'] === 'all';
+            if (!$allowed && $r['audience'] === 'teachers') {
+                $allowed = in_array($role, ['supervisor', 'teacher'], true)
+                    && ($r['author_center_id'] === null || (int) $r['author_center_id'] === (int) $user['center_id']);
+            } elseif (!$allowed && $r['audience'] === 'manager') {
+                $allowed = $role === 'supervisor'
+                    && ($r['author_center_id'] === null || (int) $r['author_center_id'] === (int) $user['center_id']);
+            } elseif (!$allowed && $r['audience'] === 'my_students') {
+                if ($role === 'student') {
+                    $myGroup = $db->query('SELECT group_id FROM students WHERE user_id = :uid LIMIT 1', ['uid' => (int) $user['id']])->fetchColumn();
+                    $allowed = $myGroup !== false && $r['group_id'] !== null && (int) $myGroup === (int) $r['group_id'];
+                } else {
+                    $allowed = in_array($role, ['supervisor', 'teacher'], true)
+                        && ($r['author_center_id'] === null || (int) $r['author_center_id'] === (int) $user['center_id']);
+                }
+            }
+            if (!$allowed) {
+                return $this->notFound('Announcement not found.');
+            }
         }
 
         return $this->ok([
@@ -250,6 +285,32 @@ class AnnouncementController extends BaseController
             $updates['body'] = (string) $body['body'];
         }
 
+        if (isset($updates['audience']) && !in_array($updates['audience'], ['all', 'teachers', 'manager', 'my_students'], true)) {
+            return $this->unprocessable(['audience' => ['Invalid audience.']]);
+        }
+        if (isset($updates['title']) && mb_strlen($updates['title']) > 200) {
+            return $this->unprocessable(['title' => ['The title may not be greater than 200 characters.']]);
+        }
+
+        $targetAudience = $updates['audience'] ?? (string) $r['audience'];
+        $targetGroupId = array_key_exists('group_id', $updates)
+            ? $updates['group_id']
+            : ($r['group_id'] !== null ? (int) $r['group_id'] : null);
+
+        if ($user['role'] !== 'admin' && in_array($targetAudience, ['all', 'manager'], true)) {
+            return $this->forbidden('Only admin can publish platform-wide announcements.');
+        }
+        if ($targetAudience === 'my_students') {
+            if (!$targetGroupId) {
+                return $this->fail('Group is required for my_students audience.', 422);
+            }
+            if (!$this->canAddressGroup($user, (int) $targetGroupId, $db)) {
+                return $this->forbidden('You may only address your own students.');
+            }
+        } else {
+            $updates['group_id'] = null;
+        }
+
         if (!empty($updates)) {
             $db->update('announcements', $updates, 'id = :id', ['id' => $id]);
         }
@@ -298,5 +359,31 @@ class AnnouncementController extends BaseController
         $db->delete('announcements', 'id = :id', ['id' => $id]);
 
         return $this->ok(null, 'Deleted.');
+    }
+
+    /** Admin any group; supervisor same center; teacher owns or co-teaches the group. */
+    private function canAddressGroup(array $user, int $groupId, $db): bool
+    {
+        $role = (string) $user['role'];
+        if ($role === 'admin') {
+            return true;
+        }
+        $group = $db->query(
+            'SELECT g.id, g.center_id, g.teacher_id,
+                    (SELECT COUNT(*) FROM `group_teachers` gt WHERE gt.group_id = g.id AND gt.user_id = :uid) AS is_member
+             FROM `groups` g WHERE g.id = :gid LIMIT 1',
+            ['gid' => $groupId, 'uid' => (int) $user['id']],
+        )->fetch();
+        if (!$group) {
+            return false;
+        }
+        if ($role === 'supervisor') {
+            return (int) $group['center_id'] === (int) $user['center_id'];
+        }
+        if ($role === 'teacher') {
+            return (int) $group['teacher_id'] === (int) $user['id'] || (int) $group['is_member'] > 0;
+        }
+
+        return false;
     }
 }

@@ -31,6 +31,24 @@ final class ExamQuestionController extends BaseController
         ];
     }
 
+    /** Load the exam plus its pupil so every action can enforce the same scope. */
+    private function examContext(int $examId): array|Response
+    {
+        $exam = Database::fetchOne('SELECT id, student_id FROM `exams` WHERE id = :id', ['id' => $examId]);
+        if (!$exam) {
+            return $this->fail('Exam not found.', 404);
+        }
+        $student = Database::fetchOne(
+            'SELECT id, user_id, center_id FROM `students` WHERE id = :id',
+            ['id' => (int) $exam['student_id']],
+        );
+        if (!$student) {
+            return $this->fail('Exam not found.', 404);
+        }
+
+        return ['exam' => $exam, 'student' => $student];
+    }
+
     private function recomputeExamAvg(int $examId): void
     {
         $avg = Database::fetchValue("
@@ -44,10 +62,18 @@ final class ExamQuestionController extends BaseController
 
     public function bulk(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $examId = (int) ($params['exam'] ?? $params['id'] ?? 0);
-        $exam = Database::fetchOne("SELECT * FROM `exams` WHERE id = :id", ['id' => $examId]);
-        if (!$exam) {
-            return $this->fail('Exam not found.', 404);
+        $ctx = $this->examContext($examId);
+        if ($ctx instanceof Response) {
+            return $ctx;
+        }
+        if (!$this->canManageCenterRecord(
+            $request,
+            $ctx['student']['center_id'] !== null ? (int) $ctx['student']['center_id'] : null,
+            ['supervisor', 'teacher'],
+        )) {
+            return $this->forbidden('You cannot manage this exam.');
         }
 
         $questions = (array) $request->input('questions');
@@ -86,10 +112,18 @@ final class ExamQuestionController extends BaseController
 
     public function reweight(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $examId = (int) ($params['exam'] ?? $params['id'] ?? 0);
-        $exam = Database::fetchOne("SELECT * FROM `exams` WHERE id = :id", ['id' => $examId]);
-        if (!$exam) {
-            return $this->fail('Exam not found.', 404);
+        $ctx = $this->examContext($examId);
+        if ($ctx instanceof Response) {
+            return $ctx;
+        }
+        if (!$this->canManageCenterRecord(
+            $request,
+            $ctx['student']['center_id'] !== null ? (int) $ctx['student']['center_id'] : null,
+            ['supervisor', 'teacher'],
+        )) {
+            return $this->forbidden('You cannot manage this exam.');
         }
 
         $weights = (array) $request->input('weights');
@@ -97,8 +131,23 @@ final class ExamQuestionController extends BaseController
             return $this->fail('Weights array is required.', 422);
         }
 
-        $ids = array_column($weights, 'id');
-        $existing = Database::fetchAll("SELECT id, score FROM `exam_questions` WHERE exam_id = :eid AND id IN (" . implode(',', $ids) . ")", ['eid' => $examId]);
+        $ids = [];
+        foreach ($weights as $weight) {
+            $qid = (int) ($weight['id'] ?? 0);
+            $maxScore = $weight['max_score'] ?? null;
+            if ($qid <= 0 || !is_numeric($maxScore) || (float) $maxScore < 0 || (float) $maxScore > 20) {
+                return $this->fail('Every weight must reference a valid question and carry a valid max score.', 422);
+            }
+            $ids[] = $qid;
+        }
+        $ids = array_values(array_unique($ids));
+        if (count($ids) !== count($weights)) {
+            return $this->fail('Weight rows must be unique.', 422);
+        }
+
+        // ids are integers by construction; implode only ever emits digits.
+        $idList = implode(',', array_map('intval', $ids));
+        $existing = Database::fetchAll("SELECT id, score FROM `exam_questions` WHERE exam_id = :eid AND id IN ({$idList})", ['eid' => $examId]);
 
         if (count($existing) !== count($ids)) {
             return $this->fail('Every weight must belong to this exam.', 422, ['code' => 'WEIGHTS_FOREIGN']);
@@ -127,9 +176,11 @@ final class ExamQuestionController extends BaseController
 
         Database::transaction(function () use ($weights, $examId) {
             foreach ($weights as $w) {
-                Database::update('exam_questions', [
-                    'sort_order' => $w['sort_order'] ?? null,
-                ], 'id = :id', ['id' => (int) $w['id']]);
+                $rowUpdate = ['max_score' => (float) $w['max_score']];
+                if (array_key_exists('sort_order', $w)) {
+                    $rowUpdate['sort_order'] = (int) $w['sort_order'];
+                }
+                Database::update('exam_questions', $rowUpdate, 'id = :id', ['id' => (int) $w['id']]);
             }
             $this->recomputeExamAvg($examId);
         });
@@ -145,16 +196,39 @@ final class ExamQuestionController extends BaseController
         if (!$q) {
             return $this->fail('Exam question not found.', 404);
         }
+        $ctx = $this->examContext((int) $q['exam_id']);
+        if ($ctx instanceof Response) {
+            return $ctx;
+        }
+        if (!$this->canAccessStudent(
+            $request,
+            $ctx['student']['user_id'] !== null ? (int) $ctx['student']['user_id'] : null,
+            $ctx['student']['center_id'] !== null ? (int) $ctx['student']['center_id'] : null,
+        )) {
+            return $this->forbidden('You cannot access this exam question.');
+        }
 
         return $this->ok($this->formatQuestion($q));
     }
 
     public function update(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $id = (int) ($params['id'] ?? $params['examQuestion'] ?? 0);
         $q = Database::fetchOne("SELECT * FROM `exam_questions` WHERE id = :id", ['id' => $id]);
         if (!$q) {
             return $this->fail('Exam question not found.', 404);
+        }
+        $ctx = $this->examContext((int) $q['exam_id']);
+        if ($ctx instanceof Response) {
+            return $ctx;
+        }
+        if (!$this->canManageCenterRecord(
+            $request,
+            $ctx['student']['center_id'] !== null ? (int) $ctx['student']['center_id'] : null,
+            ['supervisor', 'teacher'],
+        )) {
+            return $this->forbidden('You cannot edit this exam question.');
         }
 
         $input = $request->all();
@@ -183,10 +257,22 @@ final class ExamQuestionController extends BaseController
 
     public function destroy(Request $request, array $params): Response
     {
+        $this->authorizeRole($request, ['admin', 'supervisor', 'teacher']);
         $id = (int) ($params['id'] ?? $params['examQuestion'] ?? 0);
         $q = Database::fetchOne("SELECT * FROM `exam_questions` WHERE id = :id", ['id' => $id]);
         if (!$q) {
             return $this->fail('Exam question not found.', 404);
+        }
+        $ctx = $this->examContext((int) $q['exam_id']);
+        if ($ctx instanceof Response) {
+            return $ctx;
+        }
+        if (!$this->canManageCenterRecord(
+            $request,
+            $ctx['student']['center_id'] !== null ? (int) $ctx['student']['center_id'] : null,
+            ['supervisor', 'teacher'],
+        )) {
+            return $this->forbidden('You cannot delete this exam question.');
         }
 
         $examId = (int) $q['exam_id'];

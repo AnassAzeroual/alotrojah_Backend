@@ -111,13 +111,18 @@ final class Router
 
         // Handle CORS Pre-flight OPTIONS
         if ($method === 'OPTIONS') {
-            return new Response('', 204, [
-                'Access-Control-Allow-Origin' => $this->resolveCorsOrigin($request),
-                'Access-Control-Allow-Methods' => 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-                'Access-Control-Allow-Headers' => 'Authorization, X-Auth-Token, Content-Type, Accept, X-Requested-With',
-                'Access-Control-Allow-Credentials' => 'true',
-                'Access-Control-Max-Age' => '86400',
-            ]);
+            $response = new Response('', 204);
+            $response->header('Vary', 'Origin');
+            $origin = $this->resolveCorsOrigin($request);
+            if ($origin !== null) {
+                $response->header('Access-Control-Allow-Origin', $origin);
+                $response->header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+                $response->header('Access-Control-Allow-Headers', 'Authorization, X-Auth-Token, Content-Type, Accept, X-Requested-With');
+                $response->header('Access-Control-Allow-Credentials', 'true');
+                $response->header('Access-Control-Max-Age', '86400');
+            }
+
+            return $response;
         }
 
         $methodAllowed = false;
@@ -188,23 +193,30 @@ final class Router
         return $this->attachCors(Response::fail('Route not found.', 404), $request);
     }
 
-    private function resolveCorsOrigin(Request $request): string
+    private function resolveCorsOrigin(Request $request): ?string
     {
         $origin = $request->header('origin');
-        $allowed = Config::get('frontend_urls', []);
-        if ($origin && in_array($origin, (array) $allowed, true)) {
-            return $origin;
+        if ($origin === null || $origin === '') {
+            return null;
         }
-        return '*';
+
+        $allowed = (array) Config::get('frontend_urls', []);
+
+        return in_array($origin, $allowed, true) ? $origin : null;
     }
 
     private function attachCors(Response $response, Request $request): Response
     {
         $origin = $this->resolveCorsOrigin($request);
-        $response->header('Access-Control-Allow-Origin', $origin);
-        $response->header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        $response->header('Access-Control-Allow-Headers', 'Authorization, X-Auth-Token, Content-Type, Accept, X-Requested-With');
-        $response->header('Access-Control-Allow-Credentials', 'true');
+        $response->header('Vary', 'Origin');
+
+        if ($origin !== null) {
+            $response->header('Access-Control-Allow-Origin', $origin);
+            $response->header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+            $response->header('Access-Control-Allow-Headers', 'Authorization, X-Auth-Token, Content-Type, Accept, X-Requested-With');
+            $response->header('Access-Control-Allow-Credentials', 'true');
+        }
+
         return $response;
     }
 }

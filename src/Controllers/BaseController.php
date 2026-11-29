@@ -183,8 +183,128 @@ abstract class BaseController
     {
         $role = $this->role($request);
         if (!$role || !in_array($role, $allowedRoles, true)) {
-            throw new RuntimeException("This action is unauthorized.");
+            throw new RuntimeException("This action is unauthorized.", 403);
         }
+    }
+
+    /** Platform-wide readers: admins and the board. */
+    protected function isGlobalScope(Request $request): bool
+    {
+        return in_array($this->role($request), ['admin', 'board'], true);
+    }
+
+    /** Staff member whose center matches the record's center. */
+    protected function isSameCenter(Request $request, ?int $centerId): bool
+    {
+        if ($this->isGlobalScope($request)) {
+            return true;
+        }
+
+        $role = $this->role($request);
+        if (!in_array($role, ['supervisor', 'teacher'], true)) {
+            return false;
+        }
+
+        $userCenter = $request->centerId();
+
+        return $centerId !== null && $userCenter !== null && (int) $centerId === $userCenter;
+    }
+
+    /**
+     * Read policy for pupil-linked records.
+     * admin/board: any pupil; supervisor/teacher: same center; student: self only.
+     */
+    protected function canAccessStudent(Request $request, ?int $studentUserId, ?int $studentCenterId): bool
+    {
+        $user = $request->getUser();
+        if ($user === null) {
+            return false;
+        }
+
+        $role = (string) ($user['role'] ?? '');
+        if ($role === 'admin' || $role === 'board') {
+            return true;
+        }
+        if ($role === 'student') {
+            return $studentUserId !== null && (int) $studentUserId === (int) $user['id'];
+        }
+        if ($role === 'supervisor' || $role === 'teacher') {
+            $center = $user['center_id'] ?? null;
+
+            return $studentCenterId !== null && $center !== null && (int) $studentCenterId === (int) $center;
+        }
+
+        return false;
+    }
+
+    /**
+     * Write policy for center-owned records.
+     * admin: any; listed staff roles: their own center only.
+     */
+    protected function canManageCenterRecord(Request $request, ?int $centerId, array $roles = ['admin', 'supervisor', 'teacher']): bool
+    {
+        $role = $this->role($request);
+        if ($role === 'admin') {
+            return true;
+        }
+        if (!in_array($role, $roles, true)) {
+            return false;
+        }
+
+        $center = $request->centerId();
+
+        return $centerId !== null && $center !== null && (int) $centerId === $center;
+    }
+
+    /** True when the teacher is the group's lead or co-teacher. */
+    protected function teacherInGroup(int $groupId, int $userId): bool
+    {
+        if (Database::fetchValue(
+            'SELECT 1 FROM `group_teachers` WHERE group_id = :gid AND user_id = :uid LIMIT 1',
+            ['gid' => $groupId, 'uid' => $userId],
+        )) {
+            return true;
+        }
+
+        return (bool) Database::fetchValue(
+            'SELECT 1 FROM `groups` WHERE id = :gid AND teacher_id = :uid LIMIT 1',
+            ['gid' => $groupId, 'uid' => $userId],
+        );
+    }
+
+    /**
+     * Write policy for session marks.
+     * admin: any; supervisor: own center; teacher: own/co-taught group or an
+     * active redeemed delegation for that group.
+     */
+    protected function canEnterMarksForGroup(Request $request, int $groupId, ?int $centerId): bool
+    {
+        $role = $this->role($request);
+        if ($role === 'admin') {
+            return true;
+        }
+        if (!in_array($role, ['supervisor', 'teacher'], true)) {
+            return false;
+        }
+        if (!$this->isSameCenter($request, $centerId)) {
+            return false;
+        }
+        if ($role === 'supervisor') {
+            return true;
+        }
+
+        $userId = (int) $request->userId();
+        if ($this->teacherInGroup($groupId, $userId)) {
+            return true;
+        }
+
+        return (bool) Database::fetchValue(
+            'SELECT 1 FROM `delegation_tokens`
+             WHERE group_id = :gid AND used_by_teacher_id = :uid
+               AND is_revoked = 0 AND used_at IS NOT NULL AND expires_at > :now
+             LIMIT 1',
+            ['gid' => $groupId, 'uid' => $userId, 'now' => date('Y-m-d H:i:s')],
+        );
     }
 
     protected function applyCenterScope(Request $request, string $table, array &$conditions, array &$params): void

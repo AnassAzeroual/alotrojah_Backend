@@ -122,7 +122,7 @@ final class JWT
     {
         $dir = (string) Config::get('storage_path') . '/cache/jwt_blacklist';
         if (!is_dir($dir)) {
-            @mkdir($dir, 0777, true);
+            @mkdir($dir, 0755, true);
         }
         return $dir;
     }
